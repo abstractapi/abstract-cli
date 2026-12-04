@@ -1,0 +1,38 @@
+name: Release
+
+# On each push to main, Changesets opens or updates the "Version packages" PR from the pending
+# changesets. Merging that PR publishes the new version to npm with provenance, through npm
+# trusted publishing (GitHub OIDC): there is no NPM_TOKEN secret.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Node 24 ships npm 11, which trusted publishing needs (11.5.1 or later). No `registry-url`:
+      # it writes an .npmrc with a placeholder token, and npm must use OIDC instead.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: changesets/action@v1
+        with:
+          version: npm run version-packages
+          publish: npm run release
+          title: Version packages
+          commit: Version packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
