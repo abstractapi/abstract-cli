@@ -2,11 +2,11 @@
 // `dist-bin/`, with a `SHA256SUMS` file. The release uploads them to GitHub Releases, where the
 // install script downloads them.
 //
-//   node scripts/build-binaries.mjs          # every target (macOS only: it signs the macOS ones)
-//   node scripts/build-binaries.mjs --host   # only the target of this machine
+//   node scripts/build-binaries.mjs
 //
-// macOS kills an unsigned arm64 binary, and Bun leaves its binaries unsigned, so each macOS binary
-// gets an ad-hoc signature here. That needs `codesign`, so a full build runs on macOS.
+// It runs on macOS only. macOS kills an unsigned arm64 binary, and Bun leaves its binaries
+// unsigned, so each macOS binary gets an ad-hoc signature here, with `codesign`. Bun cross-compiles
+// the Linux and Windows ones.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,14 +23,8 @@ const TARGETS = {
 
 const OUT = "dist-bin";
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
-const host = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`;
-const names = process.argv.includes("--host") ? [host] : Object.keys(TARGETS);
-
-for (const name of names) {
-  if (!TARGETS[name]) throw new Error(`no binary target for ${name}`);
-  if (name.startsWith("darwin-") && process.platform !== "darwin")
-    throw new Error(`${name} must be built on macOS, to sign it`);
-}
+const names = Object.keys(TARGETS);
+if (process.platform !== "darwin") throw new Error("build the binaries on macOS, to sign the macOS ones");
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT);

@@ -30,18 +30,10 @@ jobs:
       - run: npm run smoke:packed
 
   binaries:
-    # The macOS job builds every binary, as the release does, and runs the arm64 one. The others
-    # build and run the binary of their own system.
-    name: Binary on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest, build: "", binary: dist-bin/abstractapi-darwin-arm64 }
-          - { os: ubuntu-latest, build: --host, binary: dist-bin/abstractapi-linux-x64 }
-          - { os: ubuntu-24.04-arm, build: --host, binary: dist-bin/abstractapi-linux-arm64 }
-          - { os: windows-latest, build: --host, binary: dist-bin/abstractapi-windows-x64.exe }
-    runs-on: ${{ matrix.os }}
+    # Builds every binary as the release does (on macOS, to sign the macOS ones), and runs the
+    # macOS arm64 one. The binary-run jobs run the others on their own systems.
+    name: Build binaries
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,8 +44,38 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: npm ci
-      - run: node scripts/build-binaries.mjs ${{ matrix.build }}
-      - run: node scripts/smoke-binary.mjs ${{ matrix.binary }}
+      - run: node scripts/build-binaries.mjs
+      - run: node scripts/smoke-binary.mjs dist-bin/abstractapi-darwin-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist-bin/
+          retention-days: 3
+
+  binary-run:
+    name: Binary on ${{ matrix.os }}
+    needs: binaries
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, binary: abstractapi-linux-x64 }
+          - { os: ubuntu-24.04-arm, binary: abstractapi-linux-arm64 }
+          - { os: windows-latest, binary: abstractapi-windows-x64.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist-bin
+      # Artifacts lose the executable bit.
+      - if: runner.os != 'Windows'
+        run: chmod +x dist-bin/${{ matrix.binary }}
+      - run: node scripts/smoke-binary.mjs dist-bin/${{ matrix.binary }}
 
   changeset:
     name: Changeset
