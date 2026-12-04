@@ -13,6 +13,12 @@ npx @abstractapi/cli --help
 npm install -g @abstractapi/cli
 ```
 
+With Homebrew, on macOS or Linux:
+
+```bash
+brew install abstractapi/tap/abstractapi
+```
+
 As a standalone binary on macOS or Linux, with no Node.js:
 
 ```bash
