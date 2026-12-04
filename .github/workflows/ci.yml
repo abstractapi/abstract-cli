@@ -29,6 +29,32 @@ jobs:
       # Installs the packed tarball in an empty folder and runs it, as a user would.
       - run: npm run smoke:packed
 
+  binaries:
+    # The macOS job builds every binary, as the release does, and runs the arm64 one. The others
+    # build and run the binary of their own system.
+    name: Binary on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, build: "", binary: dist-bin/abstractapi-darwin-arm64 }
+          - { os: ubuntu-latest, build: --host, binary: dist-bin/abstractapi-linux-x64 }
+          - { os: ubuntu-24.04-arm, build: --host, binary: dist-bin/abstractapi-linux-arm64 }
+          - { os: windows-latest, build: --host, binary: dist-bin/abstractapi-windows-x64.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: npm ci
+      - run: node scripts/build-binaries.mjs ${{ matrix.build }}
+      - run: node scripts/smoke-binary.mjs ${{ matrix.binary }}
+
   changeset:
     name: Changeset
     if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main'

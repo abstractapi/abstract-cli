@@ -6,11 +6,20 @@
 
 ## Install
 
+With npm (Node.js 22.12 or later):
+
 ```bash
 npx @abstractapi/cli --help
+npm install -g @abstractapi/cli
 ```
 
-Or install it globally: `npm install -g @abstractapi/cli`. Requires Node.js 22.12 or later. Homebrew, an install script and standalone binaries come later.
+As a standalone binary on macOS or Linux, with no Node.js:
+
+```bash
+curl -fsSL https://github.com/abstractapi/abstract-cli/releases/latest/download/install.sh | sh
+```
+
+The script downloads the binary for your system from [GitHub Releases](https://github.com/abstractapi/abstract-cli/releases), checks its SHA-256, and puts it in `~/.local/bin`. Set `ABSTRACTAPI_INSTALL_DIR` to install it somewhere else, or `ABSTRACTAPI_VERSION` to install a given version. Each release also has the binaries for Windows and the `SHA256SUMS` file, to download them yourself.
 
 ## For scripts and agents
 
