@@ -1,6 +1,6 @@
 {
   "name": "@abstractapi/cli",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Check email addresses, phone numbers and IP addresses with Abstract API from the terminal.",
   "license": "MIT",
   "type": "module",
