@@ -1,6 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { setupServer } from "msw/node";
-import { afterAll, afterEach, beforeAll } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import { run } from "../src/cli.js";
 
 /**
@@ -11,11 +14,29 @@ export const network = setupServer();
 const requests: string[] = [];
 network.events.on("request:start", ({ request }) => requests.push(`${request.method} ${request.url}`));
 
+/** Each test gets its own config folder, so no test reads or writes the real saved keys. */
+let configHome = "";
+beforeEach(() => {
+  configHome = mkdtempSync(join(tmpdir(), "abstractapi-config-"));
+});
+
 beforeAll(() => network.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
   network.resetHandlers();
   requests.length = 0;
+  rmSync(configHome, { recursive: true, force: true });
 });
+
+/** This test's config folder: `XDG_CONFIG_HOME` of every run. */
+export function configFolder(): string {
+  return configHome;
+}
+
+/** What the running CLI has written to stdout so far: a handler reads it to see what came before its request. */
+let liveStdout = "";
+export function stdoutSoFar(): string {
+  return liveStdout;
+}
 afterAll(() => network.close());
 
 /** The requests the CLI made in this test, as `METHOD url`. */
@@ -40,16 +61,21 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
   const stdout = Object.assign(new PassThrough(), { isTTY: terminal });
   const stderr = Object.assign(new PassThrough(), { isTTY: terminal });
   stdin.end(options.stdin ?? "");
-  const out = collect(stdout);
+  liveStdout = "";
+  const out = collect(stdout, (text) => (liveStdout = text));
   const err = collect(stderr);
-  const exitCode = await run({ argv, env: options.env ?? {}, stdin, stdout, stderr });
+  const env = { XDG_CONFIG_HOME: configHome, ...options.env };
+  const exitCode = await run({ argv, env, stdin, stdout, stderr });
   stdout.end();
   stderr.end();
   return { exitCode, stdout: await out, stderr: await err };
 }
 
-async function collect(stream: PassThrough): Promise<string> {
+async function collect(stream: PassThrough, onText?: (text: string) => void): Promise<string> {
   let text = "";
-  for await (const chunk of stream) text += String(chunk);
+  for await (const chunk of stream) {
+    text += String(chunk);
+    onText?.(text);
+  }
   return text;
 }
