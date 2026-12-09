@@ -1,0 +1,49 @@
+name: Smoke
+# Weekly: the built CLI looks up one item per product in Key mode, against another environment.
+# Each product needs two repo secrets: <PRODUCT>_SMOKE_API_URL and <PRODUCT>_SMOKE_API_KEY.
+# A product without them is skipped.
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Key mode lookups
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Look up one item per product
+        env:
+          ABSTRACT_EMAIL_INTELLIGENCE_API_URL: ${{ secrets.EMAIL_SMOKE_API_URL }}
+          ABSTRACT_EMAIL_INTELLIGENCE_API_KEY: ${{ secrets.EMAIL_SMOKE_API_KEY }}
+          ABSTRACT_PHONE_INTELLIGENCE_API_URL: ${{ secrets.PHONE_SMOKE_API_URL }}
+          ABSTRACT_PHONE_INTELLIGENCE_API_KEY: ${{ secrets.PHONE_SMOKE_API_KEY }}
+          ABSTRACT_IP_INTELLIGENCE_API_URL: ${{ secrets.IP_SMOKE_API_URL }}
+          ABSTRACT_IP_INTELLIGENCE_API_KEY: ${{ secrets.IP_SMOKE_API_KEY }}
+        run: |
+          ran=0
+          smoke() {
+            product=$1 url=$2 key=$3 item=$4
+            if [ -z "$url" ] || [ -z "$key" ]; then
+              echo "::notice::$product skipped: its smoke secrets are not set"
+              return 0
+            fi
+            node dist/main.js "$product" "$item" > answer.json
+            node -e 'const a = JSON.parse(require("fs").readFileSync("answer.json", "utf8")); if (!a || typeof a !== "object") process.exit(1)'
+            echo "$product answered"
+            ran=$((ran + 1))
+          }
+          smoke email "$ABSTRACT_EMAIL_INTELLIGENCE_API_URL" "$ABSTRACT_EMAIL_INTELLIGENCE_API_KEY" support@abstractapi.com
+          smoke phone "$ABSTRACT_PHONE_INTELLIGENCE_API_URL" "$ABSTRACT_PHONE_INTELLIGENCE_API_KEY" +14155552671
+          smoke ip "$ABSTRACT_IP_INTELLIGENCE_API_URL" "$ABSTRACT_IP_INTELLIGENCE_API_KEY" 8.8.8.8
+          echo "$ran products answered"
