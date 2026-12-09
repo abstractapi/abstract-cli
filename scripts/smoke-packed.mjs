@@ -18,7 +18,7 @@ try {
   const printed = execFileSync(process.execPath, [entry, "--version"], { encoding: "utf8" }).trim();
   if (printed !== version) throw new Error(`expected version ${version}, got ${printed}`);
   const skill = join(dir, "node_modules", "@abstractapi", "cli", "skills", "abstractapi", "SKILL.md");
-  if (!readFileSync(skill, "utf8").startsWith("---\nname: abstractapi\n")) throw new Error(`${skill} is not the agent skill`);
+  if (!/^---\r?\nname: abstractapi\r?\n/.test(readFileSync(skill, "utf8"))) throw new Error(`${skill} is not the agent skill`);
   console.log(`packed CLI ${printed} runs`);
 } finally {
   rmSync(dir, { recursive: true, force: true });

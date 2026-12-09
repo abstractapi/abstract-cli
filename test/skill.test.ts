@@ -8,7 +8,8 @@ import { runCli } from "./harness.js";
  * The agent skill ships with the CLI, so every command, option and environment variable it names
  * must exist in this CLI's `--help`, and its error and exit-code tables must match the CLI's.
  */
-const skill = readFileSync(new URL("../skills/abstractapi/SKILL.md", import.meta.url), "utf8");
+// A Windows checkout can give the file CRLF line endings.
+const skill = readFileSync(new URL("../skills/abstractapi/SKILL.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 /** The help of the program and of each command, by command name ("" for the program). */
 const help = new Map<string, string>();
