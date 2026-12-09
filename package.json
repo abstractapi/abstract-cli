@@ -1,0 +1,52 @@
+{
+  "name": "@abstractapi/cli",
+  "version": "0.0.0",
+  "description": "Check email addresses, phone numbers and IP addresses with Abstract API from the terminal.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "abstractapi": "dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/abstractapi/abstract-cli.git"
+  },
+  "homepage": "https://github.com/abstractapi/abstract-cli#readme",
+  "bugs": "https://github.com/abstractapi/abstract-cli/issues",
+  "keywords": [
+    "abstractapi",
+    "cli",
+    "email-validation",
+    "phone-validation",
+    "ip-geolocation"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "smoke:packed": "node scripts/smoke-packed.mjs",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "npm run build && changeset publish"
+  },
+  "dependencies": {
+    "commander": "^15.1.0"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^3.1.0",
+    "@types/node": "^22.20.7",
+    "msw": "^3.0.8",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

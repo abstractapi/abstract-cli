@@ -1,0 +1,74 @@
+name: Release
+
+# On each push to main, Changesets opens or updates the "Version packages" PR from the pending
+# changesets. Merging that PR publishes the new version to npm with provenance, through npm
+# trusted publishing (GitHub OIDC): there is no NPM_TOKEN secret. After a publish, the binaries
+# job builds the standalone binaries and creates the GitHub release `v<version>` with them, their
+# SHA256SUMS and the install script.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    outputs:
+      published: ${{ steps.changesets.outputs.published }}
+    steps:
+      - uses: actions/checkout@v4
+      # Node 24 ships npm 11, which trusted publishing needs (11.5.1 or later). No `registry-url`:
+      # it writes an .npmrc with a placeholder token, and npm must use OIDC instead.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - id: changesets
+        uses: changesets/action@v1
+        with:
+          version: npm run version-packages
+          publish: npm run release
+          title: Version packages
+          commit: Version packages
+          # The binaries job creates the release, as `v<version>`, with the binaries attached.
+          createGithubReleases: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  binaries:
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    # macOS, to sign the macOS binaries. Bun cross-compiles the Linux and Windows ones.
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: npm ci
+      - run: node scripts/build-binaries.mjs
+      - run: node scripts/smoke-binary.mjs dist-bin/abstractapi-darwin-arm64
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          awk -v v="$version" '$0 == "## " v { found = 1; next } /^## / { found = 0 } found' CHANGELOG.md > notes.md
+          gh release create "v$version" dist-bin/* install.sh --title "v$version" --notes-file notes.md
