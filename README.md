@@ -119,6 +119,30 @@ The CLI never asks a question when stdin is not a terminal.
 
 The exit code depends only on whether the lookup worked, never on what the answer says.
 
+### Agent skill
+
+The CLI ships an [Agent Skill](https://agentskills.io), [`skills/abstractapi/SKILL.md`](./skills/abstractapi/SKILL.md), that teaches coding agents when to use `abstractapi`, which command fits each task, the JSON shapes, and what to do on each error code. It also tells the agent to ask you before a list spends more than 10 credits.
+
+Install it with the [`skills`](https://github.com/vercel-labs/skills) installer, which asks which agents to add it to:
+
+```bash
+npx skills add abstractapi/abstract-cli
+```
+
+Or copy the skill of the latest release into your agent's skills folder. For Claude Code:
+
+```bash
+curl -fsSL --create-dirs -o ~/.claude/skills/abstractapi/SKILL.md https://github.com/abstractapi/abstract-cli/releases/latest/download/SKILL.md
+```
+
+| Agent | For you, in every project | For one project |
+|---|---|---|
+| Claude Code | `~/.claude/skills/abstractapi/SKILL.md` | `.claude/skills/abstractapi/SKILL.md` |
+| Codex | `~/.agents/skills/abstractapi/SKILL.md` | `.agents/skills/abstractapi/SKILL.md` |
+| Cursor | `~/.cursor/skills/abstractapi/SKILL.md` | `.agents/skills/abstractapi/SKILL.md` |
+
+The npm package has the same file, for the version you installed, at `skills/abstractapi/SKILL.md` in the package folder (`npm root -g` shows where global packages are).
+
 ## Privacy
 
 The CLI sends nothing from your computer besides the API requests your commands make. No telemetry.

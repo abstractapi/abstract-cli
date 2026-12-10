@@ -4,8 +4,8 @@ name: Release
 # changesets. Merging that PR publishes the new version to npm with provenance, through npm
 # trusted publishing (GitHub OIDC): there is no NPM_TOKEN secret. When the version in package.json
 # is on npm and has no GitHub release yet, the binaries job builds the standalone
-# binaries and creates the GitHub release `v<version>` (and its tag) with them, their SHA256SUMS
-# and the install script.
+# binaries and creates the GitHub release `v<version>` (and its tag) with them, their SHA256SUMS,
+# the install script and the agent skill (SKILL.md).
 on:
   push:
     branches: [main]
@@ -93,4 +93,4 @@ jobs:
         run: |
           version="$(node -p 'require("./package.json").version')"
           awk -v v="$version" '$0 == "## " v { found = 1; next } /^## / { found = 0 } found' CHANGELOG.md > notes.md
-          gh release create "v$version" dist-bin/* install.sh --title "v$version" --notes-file notes.md
+          gh release create "v$version" dist-bin/* install.sh skills/abstractapi/SKILL.md --title "v$version" --notes-file notes.md
