@@ -60,6 +60,7 @@ async function runLookup(product: Product, args: string[], options: LookupOption
 
   if (list.length > CONFIRM_ABOVE && !options.yes) await confirmList(product, list.length, io, options);
   const lookup = await openLookup(product, io);
+  if (list.length > 1) await lookup.checkCredits?.(list.length);
 
   // A list from stdin is always a list, so a script that pipes one line gets the same shape.
   const several = fromStdin || list.length > 1;

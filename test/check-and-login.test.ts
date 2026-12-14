@@ -122,6 +122,7 @@ describe("abstractapi whoami and logout", () => {
 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
+      account: { signed_in: false, credentials_store: null },
       email: { mode: "key", key_from: KEY_ENV.email },
       phone: { mode: "key", key_from: "saved" },
       ip: { mode: null, key_from: null },
@@ -136,7 +137,7 @@ describe("abstractapi whoami and logout", () => {
     const logout = await runCli(["logout"]);
     const lookup = await runCli(["ip", "8.8.8.8"]);
 
-    expect(JSON.parse(logout.stdout)).toEqual({ removed: true });
+    expect(JSON.parse(logout.stdout)).toEqual({ removed: true, revoked: false });
     expect(lookup.exitCode).toBe(2);
     expect(requestsMade()).toEqual([]);
   });

@@ -41,6 +41,7 @@
     "release": "npm run build && changeset publish"
   },
   "dependencies": {
+    "@napi-rs/keyring": "^2.1.3",
     "commander": "^15.1.0"
   },
   "devDependencies": {

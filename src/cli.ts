@@ -57,8 +57,10 @@ function buildProgram(io: Io, setExit: (code: ExitCode) => void): Command {
     });
   program.addHelpText(
     "after",
-    "\nKey mode: set ABSTRACT_EMAIL_INTELLIGENCE_API_KEY, ABSTRACT_PHONE_INTELLIGENCE_API_KEY or\n" +
+    "\nAccount mode: run `abstractapi login` to sign in with your Abstract account in the browser.\n" +
+      "\nKey mode: set ABSTRACT_EMAIL_INTELLIGENCE_API_KEY, ABSTRACT_PHONE_INTELLIGENCE_API_KEY or\n" +
       "ABSTRACT_IP_INTELLIGENCE_API_KEY, or save a key with `abstractapi login --with-key --product <product>`.\n" +
+      "A product's API key wins over the sign-in.\n" +
       "\nDocs: https://docs.abstractapi.com",
   );
   return program;

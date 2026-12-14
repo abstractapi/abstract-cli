@@ -35,13 +35,18 @@ export async function* keyLookup(product: Product, items: readonly string[], cal
   for (const item of items) yield await lookupOne(product, item, caller);
 }
 
+/** An item refused before it costs a credit, in both modes: empty, or longer than any valid item. */
+export function refusedLocally(product: Product, item: string): LookupResult | undefined {
+  if (item.length > 0 && item.length <= product.maxItemLength) return undefined;
+  return failed(
+    item,
+    lookupError("invalid_input", `This is not ${product.aNoun}. Nothing was looked up and it does not use a credit.`),
+  );
+}
+
 async function lookupOne(product: Product, item: string, caller: KeyCaller): Promise<LookupResult> {
-  // Refused before it costs a credit: empty, or longer than any valid item.
-  if (item.length === 0 || item.length > product.maxItemLength)
-    return failed(
-      item,
-      lookupError("invalid_input", `This is not ${product.aNoun}. Nothing was looked up and it does not use a credit.`),
-    );
+  const refused = refusedLocally(product, item);
+  if (refused) return refused;
 
   let retryAfter: number | null = null;
   for (let tries = 1; ; tries++) {
