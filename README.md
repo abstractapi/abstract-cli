@@ -2,7 +2,7 @@
 
 `abstractapi` checks email addresses, phone numbers and IP addresses with [Abstract API](https://www.abstractapi.com) from your terminal, on your own plan. It prints the API's answer and nothing more: readable in a terminal, the exact API JSON for scripts and coding agents.
 
-> **Status: in development.** Key mode works today: you give the CLI a product's API key. Signing in with the browser (`abstractapi login`) and `usage` come in the next releases.
+> **Status: in development.** The commands and their JSON can still change before 1.0.
 
 ## Install
 
@@ -29,7 +29,19 @@ The script downloads the binary for your system from [GitHub Releases](https://g
 
 ## Use
 
-Give the CLI the API key of each product you use, from the [dashboard](https://app.abstractapi.com), in an environment variable:
+Sign in with your Abstract account. The CLI opens your browser, you allow it, and it keeps the sign-in in your OS keychain (or, on a machine with none, in a file only you can read):
+
+```bash
+abstractapi login
+```
+
+On a machine with no browser, open the URL the CLI prints in any browser on the same machine. The sign-in lasts up to 90 days, and ends after 30 days without use. `abstractapi logout` ends it.
+
+This is **Account mode**: lookups use the API keys of your account, and `abstractapi usage` shows each product's plan and requests left. `abstractapi docs search <words>` searches the docs.
+
+### Key mode
+
+You can also give the CLI the API key of a product, from the [dashboard](https://app.abstractapi.com), for CI or a machine where you do not sign in. Set it in an environment variable:
 
 ```bash
 export ABSTRACT_EMAIL_INTELLIGENCE_API_KEY=...
@@ -43,7 +55,7 @@ Or save it once. The CLI reads the key from stdin, or asks for it without echo, 
 abstractapi login --with-key --product email
 ```
 
-A key in the environment wins over a saved key. `abstractapi whoami` shows which key each product uses, and `abstractapi logout` removes the saved keys.
+A key in the environment wins over a saved key, and a product's key wins over the sign-in. `abstractapi whoami` shows whether you are signed in and which credentials each product uses, and `abstractapi logout` signs out and removes the saved keys.
 
 Then check items. Each item uses one request on your plan, exactly like an API call:
 
@@ -65,7 +77,7 @@ abstractapi ip 1.1.1.1 8.8.8.8
 cat emails.txt | abstractapi email --yes --output results.ndjson --summary
 ```
 
-The CLI sends one request per item, one at a time, and obeys the API's rate limit: after a `429` it waits for `Retry-After` and tries again, 3 tries in all. A failed item gets an error line and never stops the others. Above 10 items, the CLI says how many requests the list uses and asks before it runs; `--yes` confirms without a question. For a file of email addresses or phone numbers, Batch upload in the dashboard also works.
+In Key mode, the CLI sends one request per item, one at a time, and obeys the API's rate limit: after a `429` it waits for `Retry-After` and tries again, 3 tries in all. In Account mode, it sends the items in groups of 10, and on a free plan it refuses a list that has more items than the plan has requests left, before it looks anything up. A failed item gets an error line and never stops the others. Above 10 items, the CLI says how many requests the list uses and asks before it runs; `--yes` confirms without a question. For a file of email addresses or phone numbers, Batch upload in the dashboard also works.
 
 | Option | What it does |
 |---|---|
@@ -84,6 +96,10 @@ When stdout is not a terminal, the CLI writes JSON:
 - **A list** (several arguments, or stdin): one JSON line per item, in input order, printed as soon as the item is done: `{"input", "status": "ok", "data"}` or `{"input", "status": "error", "error"}`. A run that stops keeps the lines already printed.
 - **`check`**: one object keyed by product (`email`, `phone`, `ip`). Each value is that API's answer, or `{"error": {...}}`.
 - **`--summary`**: one last line, `{"summary": {...}}`.
+- **`usage`**: `{"products": [{"product", "plan", "requests_included", "requests_used", "requests_left", "reset_date"}]}`. `reset_date` is `null` on a free plan.
+- **`docs search`**: `{"text": "..."}`, the matching sections with their links.
+
+In Account mode, each lookup call's trace id goes to stderr as one JSON line, `{"trace_id": "..."}`. Give it to support when a lookup goes wrong.
 
 Errors go to stderr as one JSON object:
 
@@ -98,13 +114,17 @@ The CLI never asks a question when stdin is not a terminal.
 | `invalid_usage` | Wrong command, option or argument |
 | `invalid_input` | Not a valid item; nothing was sent |
 | `validation_error` | The API refused the item as not valid input |
-| `not_signed_in` | No API key for this product |
+| `not_signed_in` | Not signed in and no API key for this product, or the sign-in expired or was revoked |
+| `email_not_verified` | Reserved: the account's email address is not verified |
 | `unauthorized` | The API refused the API key |
 | `key_whitelist` | The key's domain and IP whitelist refuses this machine |
-| `quota_reached`, `plan_limit_reached` | The plan has no requests left |
+| `no_api_key`, `api_key_disabled` | Account mode: the account has no API key for this product, or it is disabled |
+| `quota_reached`, `plan_limit_reached` | The plan has no requests left (or, on a free plan, fewer than the list) |
 | `payment_required` | The plan does not include this request |
 | `too_many_requests` | Rate limited, after 3 tries |
 | `network_error` | The API could not be reached, or did not answer in time |
+| `upstream_error` | The Abstract API server failed, or gave an answer the CLI cannot read |
+| `cli_outdated` | The server no longer matches this version of the CLI: update it |
 | `http_<status>` | The API answered an error with no code the CLI knows |
 
 | Exit code | Meaning |

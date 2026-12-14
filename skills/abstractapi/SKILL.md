@@ -8,7 +8,7 @@ license: MIT
 
 `abstractapi` sends each item to Abstract API on the user's own plan and prints the API's answer as-is. It adds no verdict: you read the fields and decide, or report them to the user.
 
-The CLI runs in **Key mode**: one API key per product. Signing in with the browser, and a command that shows the plan's usage, come in a later release.
+The CLI has two modes. **Account mode**: the user signed in with `abstractapi login`, and lookups use their account's API keys. **Key mode**: an API key per product, in the environment or saved. A product's key wins over the sign-in.
 
 ## Credits
 
@@ -21,12 +21,12 @@ Every item you look up spends one **credit**, one request on the user's paid or 
 ## Before the first lookup
 
 1. Find the CLI: `abstractapi --version`. If the command is missing, run it as `npx @abstractapi/cli` with the same arguments, or ask the user to install it (`npm install -g @abstractapi/cli`, or `brew install abstractapi/tap/abstractapi`).
-2. See which products have a key: `abstractapi whoami`. It prints `{"email":{"mode":"key","key_from":"ABSTRACT_EMAIL_INTELLIGENCE_API_KEY"},"phone":{"mode":null,"key_from":null},...}` and never a key. `key_from` is the environment variable, `"saved"` for a key saved with `login --with-key`, or `null` for no key.
-3. For a product with no key, ask the user to give one, from their dashboard at https://app.abstractapi.com, in one of these ways:
+2. See how each product runs: `abstractapi whoami`. It prints `{"account":{"signed_in":true,"credentials_store":"keychain"},"email":{"mode":"account","key_from":null},"phone":{"mode":"key","key_from":"ABSTRACT_PHONE_INTELLIGENCE_API_KEY"},...}` and never a key or token. `mode` is `"account"`, `"key"`, or `null` when the product has neither. `key_from` is the environment variable, `"saved"` for a key saved with `login --with-key`, or `null`.
+3. When a product's `mode` is `null`, ask the user to run `abstractapi login` in their own terminal: it opens their browser, they allow the CLI, and every later run uses their account. Where they cannot sign in (CI, a server), they give a product's API key from their dashboard at https://app.abstractapi.com instead:
    - set `ABSTRACT_EMAIL_INTELLIGENCE_API_KEY`, `ABSTRACT_PHONE_INTELLIGENCE_API_KEY` or `ABSTRACT_IP_INTELLIGENCE_API_KEY` in the environment you run commands in; or
    - run `abstractapi login --with-key --product <email|phone|ip>` in their own terminal. It reads the key from stdin without echo and saves it for every later run.
 
-   The key stays out of the conversation and out of command arguments: ask the user to set it, never to paste it to you. A key in the environment wins over a saved key.
+   Keys and sign-ins stay out of the conversation and out of command arguments: ask the user to set them, never to paste them to you. A key in the environment wins over a saved key.
 
 Pass `--json` and `--no-input` on every lookup. `--json` gives the API's JSON even when your shell is a terminal; `--no-input` makes sure the CLI never waits for an answer (`ABSTRACT_NO_INPUT=1` does the same for every command).
 
@@ -41,6 +41,8 @@ Pass `--json` and `--no-input` on every lookup. `--json` gives the API's JSON ev
 | Several items | `abstractapi email a@example.com b@example.com --json` |
 | A list from a file, one item per line | `abstractapi email --yes --no-input --output results.ndjson --summary < emails.txt` |
 | Only some fields | `abstractapi ip 8.8.8.8 --fields security.is_vpn,location.country_code` |
+| Plan and requests left (Account mode) | `abstractapi usage --json` |
+| Search the docs (Account mode) | `abstractapi docs search phone line type --json` |
 
 `check` takes any of `--email`, `--phone` and `--ip`, one item each, and spends one credit per item given. `email`, `phone` and `ip` take items as arguments, or one per line on stdin when there are no arguments.
 
@@ -61,6 +63,9 @@ stdout has only results; errors and progress go to stderr. The JSON shapes:
 - **A list** (several arguments, or anything on stdin, even one line): one JSON line per item, in input order, printed as soon as the item is done: `{"input":"…","status":"ok","data":{…}}` or `{"input":"…","status":"error","error":{…}}`. `data` is the API's answer, unchanged. If the run stops, the lines already printed stay valid, and their credits are spent.
 - **`check`**: one object keyed by product: `{"email":{…},"phone":{…},"ip":{…}}`. Each value is that API's answer, or `{"error":{…}}`.
 - **An error**: `{"code":"…","message":"…","retryable":false,"retry_after":null}`. A single item's or a command's error is on stderr as `{"error":{…}}`. `retry_after` is the seconds to wait, when the API named a wait.
+- **`usage`**: `{"products":[{"product":"IP Intelligence","plan":"Free","requests_included":1000,"requests_used":5,"requests_left":995,"reset_date":null}]}`. `reset_date` is `null` on a free plan. A paid plan can show `requests_left: 0` and still answer, when it allows overage.
+- **`docs search`**: `{"text":"…"}`, the matching doc sections with their links.
+- **Trace ids**: in Account mode, each lookup call writes `{"trace_id":"…"}` to stderr. Give it to the user when they contact support.
 - **`--fields`**: a comma list of dot paths. The CLI keeps only those fields, with their nesting, in every shape above. A path the answer does not have is left out, with no error. `--fields` always gives JSON.
 
 ## Large lists
@@ -84,7 +89,9 @@ jq -r 'select(.status == "ok" and .data.email_deliverability.status == "undelive
 jq -r 'select(.status == "error") | .input' results.ndjson > retry.txt
 ```
 
-The CLI sends one request at a time and obeys the plan's rate limit, so a long list takes a while on a free plan (about one item per second). Run it in the background when your tools allow.
+In Key mode the CLI sends one request at a time and obeys the plan's rate limit, so a long list takes a while on a free plan (about one item per second). Account mode sends groups of 10. Run a long list in the background when your tools allow.
+
+On a free plan, Account mode refuses a list with more items than the plan has requests left (`quota_reached`, before any lookup). Check `abstractapi usage --json` first, and send a shorter list.
 
 ## Errors
 
@@ -95,13 +102,17 @@ Read `code` first; `retryable` says whether the same request can pass later.
 | `invalid_usage` | 1 | Wrong command, option or argument, or a list of more than 10 items without `--yes` | Fix the command. For the list: get the user's OK on the credit count, then add `--yes` |
 | `invalid_input` | 1 | Not a valid item; nothing was sent | Fix the item or report it. Sending it again gives the same error |
 | `validation_error` | 1 | The API refused the item as not valid input | Report the item to the user |
-| `not_signed_in` | 2 | No API key for this product | Ask the user for a key (see **Before the first lookup**) |
+| `not_signed_in` | 2 | Not signed in and no API key for this product, or the sign-in expired or was revoked | Ask the user to run `abstractapi login` (see **Before the first lookup**) |
+| `email_not_verified` | 2 | Reserved: the account's email address is not verified | Ask the user to verify it in the dashboard, then `abstractapi login` |
 | `unauthorized` | 2 | The API refused the key | Stop. Ask the user to check the key in the dashboard |
 | `key_whitelist` | 2 | The key's domain or IP whitelist refuses this machine | Stop. The user changes the whitelist in the dashboard |
-| `quota_reached`, `plan_limit_reached` | 3 | The plan has no requests left | Stop. Tell the user; retrying spends nothing and passes nothing |
+| `no_api_key`, `api_key_disabled` | 3 | Account mode: the account has no API key for this product, or it is disabled | Stop. The user creates or enables the key in the dashboard |
+| `quota_reached`, `plan_limit_reached` | 3 | The plan has no requests left, or (free plan, Account mode) fewer than the list | Stop. Tell the user; retrying spends nothing and passes nothing |
 | `payment_required` | 3 | The plan does not include this request | Stop. Tell the user |
 | `too_many_requests` | 4 | Rate limited, after 3 tries that obeyed `Retry-After` | Wait `retry_after` seconds (or a minute), then send only these items again |
 | `network_error` | 5 | No answer, or no answer in 20 seconds | Retry once after a short wait; if it fails again, tell the user |
+| `upstream_error` | 5 | The Abstract API server failed | Retry once after a short wait; if it fails again, tell the user with the trace id |
+| `cli_outdated` | 5 | This CLI version no longer matches the server | Ask the user to update the CLI (`npm install -g @abstractapi/cli@latest`, or `brew upgrade abstractapi`) |
 | `http_<status>` | 5 | The API answered an error the CLI does not know | `retryable: true` (a 5xx): retry once later. Else stop and report it |
 
 ## Exit codes
@@ -112,8 +123,8 @@ The exit code says whether the lookups worked, never what the answers say: an `u
 |---|---|
 | 0 | Every lookup worked, and its answer is printed |
 | 1 | Usage error, or input the API rejects |
-| 2 | No key, or the key is refused |
+| 2 | Not signed in and no key, the sign-in expired, or the key is refused |
 | 3 | Plan or quota refusal |
 | 4 | Rate limited, after the retries |
-| 5 | Network or API error |
+| 5 | Network, API or server error, or the CLI is outdated |
 | 6 | A list or `check`: at least one item failed; its own line or `error` object says why |

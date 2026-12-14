@@ -17,10 +17,36 @@ export type ErrorCode =
   | "payment_required"
   | "too_many_requests"
   | "not_signed_in"
+  // Reserved: no server reports an unverified email yet; the consent page is the gate.
   | "email_not_verified"
   | "network_error"
   | "cli_outdated"
+  | "upstream_error"
   | `http_${number}`;
+
+const KNOWN_CODES: ReadonlySet<string> = new Set([
+  "invalid_usage",
+  "invalid_input",
+  "validation_error",
+  "unauthorized",
+  "no_api_key",
+  "api_key_disabled",
+  "key_whitelist",
+  "quota_reached",
+  "plan_limit_reached",
+  "payment_required",
+  "too_many_requests",
+  "not_signed_in",
+  "email_not_verified",
+  "network_error",
+  "cli_outdated",
+  "upstream_error",
+]);
+
+/** True for a code of the contract: an MCP code the CLI does not know is not passed on as-is. */
+export function isErrorCode(code: string): code is ErrorCode {
+  return KNOWN_CODES.has(code) || /^http_\d{3}$/.test(code);
+}
 
 /** An error the CLI reports to the user: what went wrong, what to do, and the exit code. */
 export class CliError extends Error {
@@ -78,6 +104,7 @@ function classify(code: ErrorCode): [ExitCode, boolean] {
     case "too_many_requests":
       return [EXIT.rateLimited, true];
     case "network_error":
+    case "upstream_error":
       return [EXIT.upstream, true];
     case "cli_outdated":
       return [EXIT.upstream, false];

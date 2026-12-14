@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import { run } from "../src/cli.js";
+import type { Keychain } from "../src/io.js";
 
 /**
  * The network, mocked at HTTP. Every request a test does not expect fails the test, so a
@@ -16,9 +17,22 @@ network.events.on("request:start", ({ request }) => requests.push(`${request.met
 
 /** Each test gets its own config folder, so no test reads or writes the real saved keys. */
 let configHome = "";
+/** Each test gets its own keychain in memory: runs in one test share it, as they share the real one. */
+let testKeychain: Keychain;
 beforeEach(() => {
   configHome = mkdtempSync(join(tmpdir(), "abstractapi-config-"));
+  const entries = new Map<string, string>();
+  testKeychain = {
+    get: async (account) => entries.get(account),
+    set: async (account, value) => void entries.set(account, value),
+    delete: async (account) => void entries.delete(account),
+  };
 });
+
+/** This test's keychain, as the CLI's runs see it. */
+export function keychainOfTest(): Keychain {
+  return testKeychain;
+}
 
 beforeAll(() => network.listen({ onUnhandledFrame: "error" }));
 afterEach(() => {
@@ -50,6 +64,10 @@ export type RunOptions = {
   stdin?: string;
   /** True when a person reads stdout and stdin (a terminal). Default: false, like a script or an agent. */
   terminal?: boolean;
+  /** The user's browser. Without it, the CLI cannot open one and prints the URL. */
+  browser?: (url: string) => Promise<boolean>;
+  /** The OS keychain; null for a machine without one. Default: an empty one in memory. */
+  keychain?: Keychain | null;
 };
 
 export type RunResult = { exitCode: number; stdout: string; stderr: string };
@@ -65,7 +83,8 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
   const out = collect(stdout, (text) => (liveStdout = text));
   const err = collect(stderr);
   const env = { XDG_CONFIG_HOME: configHome, ...options.env };
-  const exitCode = await run({ argv, env, stdin, stdout, stderr });
+  const keychain = options.keychain === undefined ? testKeychain : options.keychain;
+  const exitCode = await run({ argv, env, stdin, stdout, stderr, keychain, openUrl: options.browser });
   stdout.end();
   stderr.end();
   return { exitCode, stdout: await out, stderr: await err };

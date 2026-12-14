@@ -11,13 +11,20 @@ import { runCli } from "./harness.js";
 // A Windows checkout can give the file CRLF line endings.
 const skill = readFileSync(new URL("../skills/abstractapi/SKILL.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
-/** The help of the program and of each command, by command name ("" for the program). */
+/**
+ * The help of the program and of each command, by command name ("" for the program). A command
+ * with subcommands (`docs search`) gets its subcommands' help too.
+ */
 const help = new Map<string, string>();
 
 beforeAll(async () => {
   const root = await runCli(["--help"]);
   help.set("", root.stdout);
-  for (const command of commandsIn(root.stdout)) help.set(command, (await runCli([command, "--help"])).stdout);
+  for (const command of commandsIn(root.stdout)) {
+    const own = (await runCli([command, "--help"])).stdout;
+    const subcommands = await Promise.all(commandsIn(own).map(async (sub) => (await runCli([command, sub, "--help"])).stdout));
+    help.set(command, [own, ...subcommands].join("\n"));
+  }
 });
 
 /** The command names in the program's help: the lines under "Commands:". */
