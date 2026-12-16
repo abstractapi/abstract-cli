@@ -36,8 +36,8 @@ const EXAMPLES: Record<ProductId, string[]> = {
 export function addLookupCommand(program: Command, product: Product, io: Io, setExit: (code: ExitCode) => void): void {
   program
     .command(product.id)
-    .description(`Check ${product.noun}s with ${product.displayName}. One ${product.noun} uses one request on your plan.`)
-    .argument("[items...]", `the ${product.noun}s to check; without them, one per line on stdin`)
+    .description(`Check ${product.nouns} with ${product.displayName}. One ${product.noun} uses one request on your plan.`)
+    .argument("[items...]", `the ${product.nouns} to check; without them, one per line on stdin`)
     .option("--json", "print the API's JSON answer, even in a terminal")
     .option("--fields <paths>", "keep only these fields, as dot paths: security.is_vpn,location.country")
     .option("-o, --output <file>", "write one JSON line per item to this file")
@@ -54,7 +54,7 @@ async function runLookup(product: Product, args: string[], options: LookupOption
     throw usageError(`give ${product.aNoun} to check, or a list on stdin, one per line`);
   const items = (fromStdin ? (await readAll(io.stdin)).split(/\r?\n/) : args).map((item) => item.trim());
   const list = fromStdin ? items.filter((item) => item.length > 0) : items;
-  if (list.length === 0) throw usageError(`stdin has no ${product.noun}s`);
+  if (list.length === 0) throw usageError(`stdin has no ${product.nouns}`);
   const fields = options.fields === undefined ? undefined : parseFields(options.fields);
   if (fields?.length === 0) throw usageError("--fields needs at least one field");
 
@@ -113,7 +113,7 @@ function writeAnswer(product: Product, input: string, data: Record<string, unkno
 
 async function confirmList(product: Product, count: number, io: Io, options: LookupOptions): Promise<void> {
   const cost =
-    `This list has ${count} ${product.noun}s and uses up to ${count} requests (credits) on your ${product.displayName} plan.` +
+    `This list has ${count} ${product.nouns} and uses up to ${count} requests (credits) on your ${product.displayName} plan.` +
     (product.batchUpload ? ` For a file, Batch upload in the dashboard (${DASHBOARD}) checks it without the CLI.` : "");
   if (!canAsk(io, promptsOff(io, options.input)))
     throw new CliError("invalid_usage", `${cost} Run it again with --yes to confirm.`, EXIT.usage);

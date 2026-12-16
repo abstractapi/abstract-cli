@@ -18,6 +18,8 @@ export type Product = {
   param: string;
   /** What one item is: "email address". */
   noun: string;
+  /** The plural noun: "email addresses". */
+  nouns: string;
   /** The noun with its article: "an email address". */
   aNoun: string;
   /** Upper bound of one item's length, to refuse junk before it costs a credit. */
@@ -39,6 +41,7 @@ export const PRODUCTS: Readonly<Record<ProductId, Product>> = {
     defaultUrl: "https://emailreputation.abstractapi.com/v1/",
     param: "email",
     noun: "email address",
+    nouns: "email addresses",
     aNoun: "an email address",
     maxItemLength: 320,
     batchUpload: true,
@@ -64,6 +67,7 @@ export const PRODUCTS: Readonly<Record<ProductId, Product>> = {
     defaultUrl: "https://phoneintelligence.abstractapi.com/v1/",
     param: "phone",
     noun: "phone number",
+    nouns: "phone numbers",
     aNoun: "a phone number",
     // The API strips spaces, dashes, dots and parentheses and wants 7 to 15 digits.
     maxItemLength: 64,
@@ -89,6 +93,7 @@ export const PRODUCTS: Readonly<Record<ProductId, Product>> = {
     defaultUrl: "https://ip-intelligence.abstractapi.com/v1/",
     param: "ip_address",
     noun: "IP address",
+    nouns: "IP addresses",
     aNoun: "an IP address",
     // The longest IPv6 text form (IPv4-mapped) is 45 characters.
     maxItemLength: 45,
