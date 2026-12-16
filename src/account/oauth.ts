@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { CliError, lookupError } from "../errors.js";
+import { failedPage, PAGE_HEADERS, PAGES, renderPage, type CallbackPage } from "./callback-page.js";
 import { isTerminal, type Io } from "../io.js";
 import type { Tokens } from "../credentials.js";
 
@@ -103,26 +104,44 @@ export async function signIn(io: Io, resource: string, server: AuthServer): Prom
     else io.stderr.write(`Go to this URL to sign in to Abstract API:\n${url}\n`);
 
     const callback = await loopback.callback;
-    const error = callback.get("error");
-    if (error === "access_denied") throw notSignedIn("You did not allow the Abstract CLI in the browser. Nothing was saved.");
-    if (error) throw notSignedIn(`The sign-in failed (${error}). Run \`abstractapi login\` again.`);
-    const issuer = callback.get("iss");
-    if (issuer !== null && issuer !== server.issuer)
-      throw notSignedIn("The sign-in answer came from another server. Nothing was saved. Run `abstractapi login` again.");
-    const code = callback.get("code");
-    if (!code) throw notSignedIn("The sign-in gave no code. Run `abstractapi login` again.");
-
-    return await tokenRequest(server.token_endpoint, {
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: redirectUri,
-      code_verifier: verifier,
-      client_id: CLIENT_ID,
-      resource,
-    });
+    try {
+      const tokens = await finish(callback.params, server, {
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+        client_id: CLIENT_ID,
+        resource,
+      });
+      await callback.respond(PAGES.signedIn);
+      return tokens;
+    } catch (error) {
+      await callback.respond(
+        error instanceof CliError ? pageFor(callback.params, error) : failedPage(500, "Something went wrong. Go back to the terminal."),
+      );
+      throw error;
+    }
   } finally {
     loopback.close();
   }
+}
+
+/** Check the browser's answer and exchange its code for tokens. */
+async function finish(params: URLSearchParams, server: AuthServer, form: Record<string, string>): Promise<Tokens> {
+  const error = params.get("error");
+  if (error === "access_denied") throw notSignedIn("You did not allow the Abstract CLI in the browser. Nothing was saved.");
+  if (error) throw notSignedIn(`The sign-in failed (${error}). Run \`abstractapi login\` again.`);
+  const issuer = params.get("iss");
+  if (issuer !== null && issuer !== server.issuer)
+    throw notSignedIn("The sign-in answer came from another server. Nothing was saved. Run `abstractapi login` again.");
+  const code = params.get("code");
+  if (!code) throw notSignedIn("The sign-in gave no code. Run `abstractapi login` again.");
+  return tokenRequest(server.token_endpoint, { ...form, code });
+}
+
+/** The browser's page for a sign-in that failed: the terminal's message, and 502 when the server failed. */
+function pageFor(params: URLSearchParams, error: CliError): CallbackPage {
+  if (params.get("error") === "access_denied") return PAGES.denied;
+  return failedPage(error.code === "not_signed_in" ? 400 : 502, error.message);
 }
 
 /** New tokens for a refresh token. The old refresh token stops working. */
@@ -179,29 +198,29 @@ async function tokenRequest(tokenEndpoint: string, form: Record<string, string>)
   };
 }
 
-type Loopback = { port: number; callback: Promise<URLSearchParams>; close: () => void };
+type Callback = { params: URLSearchParams; respond: (page: CallbackPage) => Promise<void> };
+type Loopback = { port: number; callback: Promise<Callback>; close: () => void };
 
-/** A one-time HTTP server on 127.0.0.1 and a free port, for the browser's redirect with the code. */
+/**
+ * A one-time HTTP server on 127.0.0.1 and a free port, for the browser's redirect with the code.
+ * The browser waits for its page until the CLI knows how the sign-in ended: `respond` sends it.
+ */
 function listenForCallback(state: string): Promise<Loopback> {
   return new Promise((resolveListen, rejectListen) => {
-    let resolveCallback!: (params: URLSearchParams) => void;
+    let resolveCallback!: (callback: Callback) => void;
     let rejectCallback!: (error: CliError) => void;
-    const callback = new Promise<URLSearchParams>((resolve, reject) => {
+    const callback = new Promise<Callback>((resolve, reject) => {
       resolveCallback = resolve;
       rejectCallback = reject;
     });
+    let answered = false;
     const server = createServer((request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
-      // An answer with another state is not this sign-in's: ignore it and keep waiting.
-      if (url.pathname !== "/callback" || url.searchParams.get("state") !== state) {
-        response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" }).end("Not found.\n");
-        return;
-      }
-      const ok = url.searchParams.has("code") && !url.searchParams.has("error");
-      response
-        .writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8", Connection: "close" })
-        .end(page(ok ? "You are signed in. You can close this tab and go back to the terminal." : "The sign-in did not finish. Go back to the terminal."));
-      resolveCallback(url.searchParams);
+      if (url.pathname !== "/callback") return void send(response, PAGES.notFound);
+      // An answer with another state is not this sign-in's: refuse it and keep waiting.
+      if (url.searchParams.get("state") !== state || answered) return void send(response, PAGES.wrongState);
+      answered = true;
+      resolveCallback({ params: url.searchParams, respond: (page) => send(response, page) });
     });
     const timer = setTimeout(
       () => rejectCallback(notSignedIn("The sign-in did not finish in 5 minutes. Run `abstractapi login` again.")),
@@ -223,8 +242,12 @@ function listenForCallback(state: string): Promise<Loopback> {
   });
 }
 
-function page(text: string): string {
-  return `<!doctype html><meta charset="utf-8"><title>Abstract CLI</title><body style="font-family:system-ui;margin:4rem">${text}</body>\n`;
+/** Send a page and wait until it is out, so closing the server does not cut it. */
+function send(response: ServerResponse, page: CallbackPage): Promise<void> {
+  return new Promise((resolve) => {
+    response.once("close", resolve);
+    response.writeHead(page.status, PAGE_HEADERS).end(renderPage(page), () => resolve());
+  });
 }
 
 async function getJson(url: string): Promise<Record<string, unknown>> {

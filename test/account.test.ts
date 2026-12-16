@@ -2,8 +2,19 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ANSWERS, KEY_ENV, serve } from "./fixtures.js";
-import { browser, ISSUER, lookupAnswer, MCP_URL, serveAccount, usage, type FakeAccount } from "./account-fixtures.js";
-import { configFolder, keychainOfTest, requestsMade, runCli } from "./harness.js";
+import { http, HttpResponse } from "msw";
+import {
+  browser,
+  ISSUER,
+  lookupAnswer,
+  MCP_URL,
+  open,
+  serveAccount,
+  usage,
+  type BrowserPage,
+  type FakeAccount,
+} from "./account-fixtures.js";
+import { configFolder, keychainOfTest, network, requestsMade, runCli } from "./harness.js";
 
 const lines = (text: string) => text.trimEnd().split("\n").map((line) => JSON.parse(line));
 const credentialsFile = () => join(configFolder(), "abstractapi", "credentials.json");
@@ -92,6 +103,133 @@ describe("abstractapi login", () => {
     expect(savedFile()).toContain(account.lastTokens()!.refresh_token);
     if (process.platform !== "win32") expect(statSync(credentialsFile()).mode & 0o777).toBe(0o600);
     expect(lookup.exitCode, lookup.stderr).toBe(0);
+  });
+});
+
+/** The page's title, heading and message, as text. */
+function shown(page: BrowserPage) {
+  const text = (pattern: RegExp) =>
+    page.html
+      .match(pattern)?.[1]
+      ?.replace(/<[^>]+>/g, "")
+      .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
+  return {
+    status: page.status,
+    title: text(/<title>([^<]*)<\/title>/),
+    heading: text(/<h1>([^<]*)<\/h1>/),
+    message: text(/<p>(.*?)<\/p>/),
+  };
+}
+
+describe("abstractapi login: the page in the browser", () => {
+  it("says the user is signed in, on a self-contained page that loads nothing", async () => {
+    const account = serveAccount();
+
+    const result = await runCli(["login"], { browser: browser() });
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    const page = await account.pages[0]!;
+    expect(shown(page)).toEqual({
+      status: 200,
+      title: "You are signed in · Abstract CLI",
+      heading: "You are signed in",
+      message: "You can close this tab and go back to the terminal.",
+    });
+    expect(page.contentType).toBe("text/html; charset=utf-8");
+    expect(page.csp).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+    expect(page.html).not.toMatch(/<script|<link rel="stylesheet"|\b(src|href)="https?:/);
+  });
+
+  it("says the sign-in was canceled when the user denies the request", async () => {
+    const account = serveAccount();
+
+    const result = await runCli(["login"], { browser: browser("deny") });
+
+    expect(result.exitCode).toBe(2);
+    expect(shown(await account.pages[0]!)).toEqual({
+      status: 400,
+      title: "Sign-in canceled · Abstract CLI",
+      heading: "Sign-in canceled",
+      message: "You did not allow the Abstract CLI. Nothing was saved. You can close this tab.",
+    });
+  });
+
+  it("shows the sign-in server's error code, escaped", async () => {
+    const account = serveAccount();
+
+    const result = await runCli(["login"], { browser: browser("deny", { error: "<b>invalid_scope</b>" }) });
+
+    expect(result.exitCode).toBe(2);
+    const page = await account.pages[0]!;
+    expect(shown(page)).toEqual({
+      status: 400,
+      title: "The sign-in did not finish · Abstract CLI",
+      heading: "The sign-in did not finish",
+      message: "The sign-in failed (<b>invalid_scope</b>). Run abstractapi login again.",
+    });
+    expect(page.html).not.toContain("<b>");
+  });
+
+  it("refuses an answer from another server, on the page and in the terminal", async () => {
+    const account = serveAccount();
+
+    const result = await runCli(["login"], { browser: browser("allow", { iss: "https://evil.example" }) });
+
+    expect(result.exitCode).toBe(2);
+    expect(lines(result.stderr)[1].error.code).toBe("not_signed_in");
+    expect(shown(await account.pages[0]!)).toMatchObject({
+      status: 400,
+      heading: "The sign-in did not finish",
+      message: "The sign-in answer came from another server. Nothing was saved. Run abstractapi login again.",
+    });
+  });
+
+  it("waits for the token exchange and shows its failure", async () => {
+    const account = serveAccount();
+    network.use(http.post(`${ISSUER}/oauth/token`, () => HttpResponse.json({ error: "server_error" }, { status: 500 })));
+
+    const result = await runCli(["login"], { browser: browser() });
+
+    expect(result.exitCode).not.toBe(0);
+    expect(shown(await account.pages[0]!)).toEqual({
+      status: 502,
+      title: "The sign-in did not finish · Abstract CLI",
+      heading: "The sign-in did not finish",
+      message: "The Abstract API sign-in server refused the request (HTTP 500). Try again in a moment.",
+    });
+    expect(await keychainOfTest().get(MCP_URL)).toBeUndefined();
+  });
+
+  it("refuses a callback with another state and another path, and keeps waiting for the real one", async () => {
+    const account = serveAccount();
+    const userSignsIn = browser();
+    const strays: BrowserPage[] = [];
+
+    const result = await runCli(["login"], {
+      browser: async (url) => {
+        const loopback = new URL(new URL(url).searchParams.get("redirect_uri")!);
+        strays.push(await open(new URL("/callback?state=not-this-one&code=stolen", loopback)));
+        strays.push(await open(new URL("/favicon.ico", loopback)));
+        return userSignsIn(url);
+      },
+    });
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(strays.map(shown)).toEqual([
+      {
+        status: 400,
+        title: "This link is not for this sign-in · Abstract CLI",
+        heading: "This link is not for this sign-in",
+        message: "It does not match the sign-in waiting in your terminal. Go back to the terminal and open the link it shows.",
+      },
+      {
+        status: 404,
+        title: "Page not found · Abstract CLI",
+        heading: "Page not found",
+        message: "This page only finishes a sign-in. Go back to the terminal.",
+      },
+    ]);
+    expect(shown(await account.pages[0]!).status).toBe(200);
   });
 });
 
