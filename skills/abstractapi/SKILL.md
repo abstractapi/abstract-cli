@@ -89,7 +89,7 @@ jq -r 'select(.status == "ok" and .data.email_deliverability.status == "undelive
 jq -r 'select(.status == "error") | .input' results.ndjson > retry.txt
 ```
 
-In Key mode the CLI sends one request at a time and obeys the plan's rate limit, so a long list takes a while on a free plan (about one item per second). Account mode sends groups of 10. Run a long list in the background when your tools allow.
+In Key mode the CLI sends a list in bulk calls of up to 100 items (25 for email addresses). Where the API has no bulk endpoint, it sends one request at a time and obeys the plan's rate limit, so a long list takes a while on a free plan (about one item per second). Account mode sends groups of 10. Run a long list in the background when your tools allow.
 
 On a free plan, Account mode refuses a list with more items than the plan has requests left (`quota_reached`, before any lookup). Check `abstractapi usage --json` first, and send a shorter list.
 

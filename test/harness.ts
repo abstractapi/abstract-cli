@@ -80,7 +80,14 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
   const stderr = Object.assign(new PassThrough(), { isTTY: terminal });
   stdin.end(options.stdin ?? "");
   liveStdout = "";
-  const out = collect(stdout, (text) => (liveStdout = text));
+  // Recorded at write time: the stream's own data events come a tick later, after a request
+  // that the next item starts at once.
+  const write = stdout.write.bind(stdout) as (chunk: unknown, ...rest: unknown[]) => boolean;
+  stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
+    liveStdout += String(chunk);
+    return write(chunk, ...rest);
+  }) as typeof stdout.write;
+  const out = collect(stdout);
   const err = collect(stderr);
   const env = { XDG_CONFIG_HOME: configHome, ...options.env };
   const keychain = options.keychain === undefined ? testKeychain : options.keychain;
@@ -90,11 +97,8 @@ export async function runCli(argv: string[], options: RunOptions = {}): Promise<
   return { exitCode, stdout: await out, stderr: await err };
 }
 
-async function collect(stream: PassThrough, onText?: (text: string) => void): Promise<string> {
+async function collect(stream: PassThrough): Promise<string> {
   let text = "";
-  for await (const chunk of stream) {
-    text += String(chunk);
-    onText?.(text);
-  }
+  for await (const chunk of stream) text += String(chunk);
   return text;
 }

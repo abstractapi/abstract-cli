@@ -50,6 +50,9 @@ export const ANSWERS: Record<ProductKey, (item: string) => Record<string, unknow
 
 export type SeenRequest = { item: string | null; headers: Headers };
 
+/** The product's bulk endpoint, as a user's CLI calls it. */
+export const bulkUrl = (product: ProductKey) => `${URLS[product]}bulk/`;
+
 /**
  * Serve a product. `respond` answers one item (default: its docs example); the returned list
  * fills with each request the product got, in order.
@@ -61,6 +64,8 @@ export function serve(
   const seen: SeenRequest[] = [];
   const attempts = new Map<string, number>();
   network.use(
+    // A product with no bulk endpoint: a list falls back to one request per item. `serveBulk` adds one.
+    http.post(bulkUrl(product), () => new HttpResponse(null, { status: 404 })),
     http.get(URLS[product], ({ request }) => {
       const item = new URL(request.url).searchParams.get(PARAMS[product]);
       seen.push({ item, headers: request.headers });
@@ -75,4 +80,26 @@ export function serve(
 /** An API error body. */
 export function apiError(status: number, code: string, details?: Record<string, unknown>): Response {
   return HttpResponse.json({ error: { message: "upstream text the CLI never shows", code, details } }, { status });
+}
+
+export type SeenBulkCall = { items: string[]; headers: Headers };
+
+/**
+ * Serve a product's bulk endpoint. `respond` answers one call (default: an `ok` entry per item,
+ * with its docs example); the returned list fills with each call the product got, in order.
+ */
+export function serveBulk(
+  product: ProductKey,
+  respond: (items: string[], call: number) => Response | Promise<Response> = (items) =>
+    HttpResponse.json({ results: items.map((item) => ({ input: item, status: "ok", data: ANSWERS[product](item) })), summary: {} }),
+): SeenBulkCall[] {
+  const seen: SeenBulkCall[] = [];
+  network.use(
+    http.post(bulkUrl(product), async ({ request }) => {
+      const { items } = (await request.json()) as { items: string[] };
+      seen.push({ items, headers: request.headers });
+      return respond(items, seen.length);
+    }),
+  );
+  return seen;
 }

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { configFolder, requestsMade, runCli, stdoutSoFar } from "./harness.js";
-import { ALL_KEYS, ANSWERS, apiError, KEY_ENV, serve, type ProductKey } from "./fixtures.js";
+import { ALL_KEYS, ANSWERS, apiError, bulkUrl, KEY_ENV, serve, serveBulk, URLS, type ProductKey } from "./fixtures.js";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 const env = ALL_KEYS;
@@ -411,5 +411,132 @@ describe("--output and --summary", () => {
         ],
       },
     });
+  });
+});
+
+describe("a list in bulk calls", () => {
+  const ips = (n: number) => Array.from({ length: n }, (_, i) => `10.0.${Math.floor(i / 250)}.${i % 250}`);
+  const emails = (n: number) => Array.from({ length: n }, (_, i) => `user${i}@example.com`);
+  const ok = (product: ProductKey, item: string) => ({ input: item, status: "ok", data: ANSWERS[product](item) });
+  const entryError = (item: string, code: string, details: Record<string, unknown> = {}) => ({
+    input: item,
+    status: "error",
+    error: { code, message: "upstream text the CLI never shows", details },
+  });
+  const answer = (results: unknown[]) => HttpResponse.json({ results, summary: {} });
+
+  it("sends a list that spans two batches as two bulk calls, and prints every item in input order", async () => {
+    const calls = serveBulk("ip");
+    const items = ips(150);
+
+    const result = await runCli(["ip", ...items, "--yes"], { env });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls.map((call) => call.items.length)).toEqual([100, 50]);
+    expect(calls.flatMap((call) => call.items)).toEqual(items);
+    expect(lines(result.stdout)).toEqual(items.map((item) => ok("ip", item)));
+    expect(requestsMade().every((request) => request.startsWith("POST "))).toBe(true);
+  });
+
+  it("uses Email's smaller batch", async () => {
+    const calls = serveBulk("email");
+
+    await runCli(["email", ...emails(30), "--yes"], { env });
+
+    expect(calls.map((call) => call.items.length)).toEqual([25, 5]);
+  });
+
+  it("sends the key, the CLI's source and its User-Agent, as a single request does", async () => {
+    const calls = serveBulk("ip");
+
+    await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    const { headers } = calls[0]!;
+    expect(headers.get("authorization")).toBe(`Bearer ${ALL_KEYS[KEY_ENV.ip]}`);
+    expect(headers.get("x-abstract-source")).toBe("cli");
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.get("user-agent")).toMatch(/^abstractapi-cli\//);
+  });
+
+  it("looks up one item with a single request, not a bulk call", async () => {
+    serveBulk("ip");
+    serve("ip");
+
+    await runCli(["ip", "8.8.8.8"], { env });
+
+    expect(requestsMade()).toEqual([`GET ${URLS.ip}?ip_address=8.8.8.8`]);
+  });
+
+  it("keeps an item refused locally out of the call", async () => {
+    const calls = serveBulk("ip");
+
+    const result = await runCli(["ip", "1.1.1.1", "x".repeat(60), "8.8.8.8"], { env });
+
+    expect(calls[0]!.items).toEqual(["1.1.1.1", "8.8.8.8"]);
+    expect(lines(result.stdout).map((line) => [line.status, line.error?.code])).toEqual([
+      ["ok", undefined],
+      ["error", "invalid_input"],
+      ["ok", undefined],
+    ]);
+  });
+
+  it("gives an item's error the code its own request would get", async () => {
+    serveBulk("ip", () =>
+      answer([
+        entryError("1.2.3", "validation_error", { ip_address: ["Invalid IP Address."] }),
+        entryError("1.1.1.1", "quota_reached"),
+        entryError("8.8.8.8", "item_timeout"),
+        entryError("9.9.9.9", "internal_error"),
+      ]),
+    );
+
+    const result = await runCli(["ip", "1.2.3", "1.1.1.1", "8.8.8.8", "9.9.9.9"], { env });
+
+    expect(lines(result.stdout).map((line) => line.error.code)).toEqual(["validation_error", "quota_reached", "http_504", "http_500"]);
+    expect(result.stdout).not.toContain("upstream text");
+  });
+
+  it("gives every item the refusal of the whole call", async () => {
+    serveBulk("ip", () => apiError(422, "quota_reached"));
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(lines(result.stdout).map((line) => line.error.code)).toEqual(["quota_reached", "quota_reached"]);
+  });
+
+  it("tries the whole call again after a 429", async () => {
+    const calls = serveBulk("ip", (items, call) =>
+      call === 1
+        ? HttpResponse.json({ error: { code: "too_many_requests" } }, { status: 429, headers: { "Retry-After": "0" } })
+        : answer(items.map((item) => ok("ip", item))),
+    );
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(calls).toHaveLength(2);
+    expect(result.exitCode).toBe(0);
+  });
+
+  it("gives every item too_many_requests after 3 refused tries", async () => {
+    const calls = serveBulk("ip", () =>
+      HttpResponse.json({ error: { code: "too_many_requests" } }, { status: 429, headers: { "Retry-After": "0" } }),
+    );
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(calls).toHaveLength(3);
+    expect(lines(result.stdout).map((line) => line.error.code)).toEqual(["too_many_requests", "too_many_requests"]);
+  });
+
+  it("falls back to one request per item when the product has no bulk endpoint, and asks once", async () => {
+    const seen = serve("ip");
+    const items = ips(150);
+
+    const result = await runCli(["ip", ...items, "--yes"], { env });
+
+    expect(result.exitCode).toBe(0);
+    expect(seen.map((request) => request.item)).toEqual(items);
+    expect(requestsMade().filter((request) => request === `POST ${bulkUrl("ip")}`)).toHaveLength(1);
+    expect(lines(result.stdout).map((line) => line.input)).toEqual(items);
   });
 });

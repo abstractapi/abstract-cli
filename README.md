@@ -77,7 +77,7 @@ abstractapi ip 1.1.1.1 8.8.8.8
 cat emails.txt | abstractapi email --yes --output results.ndjson --summary
 ```
 
-In Key mode, the CLI sends one request per item, one at a time, and obeys the API's rate limit: after a `429` it waits for `Retry-After` and tries again, 3 tries in all. In Account mode, it sends the items in groups of 10, and on a free plan it refuses a list that has more items than the plan has requests left, before it looks anything up. A failed item gets an error line and never stops the others. Above 10 items, the CLI says how many requests the list uses and asks before it runs; `--yes` confirms without a question. For a file of email addresses or phone numbers, Batch upload in the dashboard also works.
+In Key mode, the CLI sends a list to the API's bulk endpoint, `POST /v1/bulk/`, in batches of up to 100 items (25 for email addresses), one call per batch. One item, or an API that answers `404` there, gets one request per item, one at a time. Either way the CLI obeys the API's rate limit: after a `429` it waits for `Retry-After` and tries the call again, 3 tries in all. In Account mode, it sends the items in groups of 10, and on a free plan it refuses a list that has more items than the plan has requests left, before it looks anything up. A failed item gets an error line and never stops the others. Above 10 items, the CLI says how many requests the list uses and asks before it runs; `--yes` confirms without a question. For a file of email addresses or phone numbers, Batch upload in the dashboard also works.
 
 | Option | What it does |
 |---|---|
