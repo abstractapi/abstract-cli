@@ -60,7 +60,7 @@ For a file of thousands of email addresses or phone numbers, Batch upload in the
 stdout has only results; errors and progress go to stderr. The JSON shapes:
 
 - **One item as an argument**: the API's JSON answer, unchanged.
-- **A list** (several arguments, or anything on stdin, even one line): one JSON line per item, in input order, printed as soon as the item is done: `{"input":"…","status":"ok","data":{…}}` or `{"input":"…","status":"error","error":{…}}`. `data` is the API's answer, unchanged. If the run stops, the lines already printed stay valid, and their credits are spent.
+- **A list** (several arguments, or anything on stdin, even one line): one JSON line per item, in input order: `{"input":"…","status":"ok","data":{…}}` or `{"input":"…","status":"error","error":{…}}`. `data` is the API's answer, unchanged. Lines are printed when their batch is done (up to 100 items in Key mode, 25 for email addresses), not one by one. If the run stops, the lines already printed stay valid, and their credits are spent; a batch that was sent and not yet printed can have used its credits too.
 - **`check`**: one object keyed by product: `{"email":{…},"phone":{…},"ip":{…}}`. Each value is that API's answer, or `{"error":{…}}`.
 - **An error**: `{"code":"…","message":"…","retryable":false,"retry_after":null}`. A single item's or a command's error is on stderr as `{"error":{…}}`. `retry_after` is the seconds to wait, when the API named a wait.
 - **`usage`**: `{"products":[{"product":"IP Intelligence","plan":"Free","requests_included":1000,"requests_used":5,"requests_left":995,"reset_date":null}]}`. `reset_date` is `null` on a free plan. A paid plan can show `requests_left: 0` and still answer, when it allows overage.
@@ -89,7 +89,7 @@ jq -r 'select(.status == "ok" and .data.email_deliverability.status == "undelive
 jq -r 'select(.status == "error") | .input' results.ndjson > retry.txt
 ```
 
-In Key mode the CLI sends one request at a time and obeys the plan's rate limit, so a long list takes a while on a free plan (about one item per second). Account mode sends groups of 10. Run a long list in the background when your tools allow.
+In Key mode the CLI sends a list in bulk calls of up to 100 items (25 for email addresses), or fewer when the plan takes fewer in one call. Where the API has no bulk endpoint, it sends one request at a time and obeys the plan's rate limit, so a long list takes a while on a free plan (about one item per second). Account mode sends groups of 10. Run a long list in the background when your tools allow.
 
 On a free plan, Account mode refuses a list with more items than the plan has requests left (`quota_reached`, before any lookup). Check `abstractapi usage --json` first, and send a shorter list.
 
@@ -109,8 +109,8 @@ Read `code` first; `retryable` says whether the same request can pass later.
 | `no_api_key`, `api_key_disabled` | 3 | Account mode: the account has no API key for this product, or it is disabled | Stop. The user creates or enables the key in the dashboard |
 | `quota_reached`, `plan_limit_reached` | 3 | The plan has no requests left, or (free plan, Account mode) fewer than the list | Stop. Tell the user; retrying spends nothing and passes nothing |
 | `payment_required` | 3 | The plan does not include this request | Stop. Tell the user |
-| `too_many_requests` | 4 | Rate limited, after 3 tries that obeyed `Retry-After` | Wait `retry_after` seconds (or a minute), then send only these items again |
-| `network_error` | 5 | No answer, or no answer in 20 seconds | Retry once after a short wait; if it fails again, tell the user |
+| `too_many_requests` | 4 | Rate limited, after up to 3 tries that obeyed `Retry-After` | Wait `retry_after` seconds (or a minute), then send only these items again |
+| `network_error` | 5 | No answer, or no answer in time (20 seconds for one item, 55 for a bulk call). A bulk call that was asked for twice can have used its credits | Retry once after a short wait; if it fails again, tell the user |
 | `upstream_error` | 5 | The Abstract API server failed | Retry once after a short wait; if it fails again, tell the user with the trace id |
 | `cli_outdated` | 5 | This CLI version no longer matches the server | Ask the user to update the CLI (`npm install -g @abstractapi/cli@latest`, or `brew upgrade abstractapi`) |
 | `http_<status>` | 5 | The API answered an error the CLI does not know | `retryable: true` (a 5xx): retry once later. Else stop and report it |

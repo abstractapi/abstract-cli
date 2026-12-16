@@ -24,6 +24,8 @@ export type Product = {
   aNoun: string;
   /** Upper bound of one item's length, to refuse junk before it costs a credit. */
   maxItemLength: number;
+  /** The most items one `POST /v1/bulk/` call takes: a longer list goes in batches of this size. */
+  bulkMax: number;
   /** The dashboard's Batch upload takes this product's files. */
   batchUpload: boolean;
   /** The docs page of the API's response. A field's anchor is `#param-<path>`. */
@@ -44,6 +46,7 @@ export const PRODUCTS: Readonly<Record<ProductId, Product>> = {
     nouns: "email addresses",
     aNoun: "an email address",
     maxItemLength: 320,
+    bulkMax: 25,
     batchUpload: true,
     docsUrl: "https://docs.abstractapi.com/api/email-reputation",
     readable: [
@@ -71,6 +74,7 @@ export const PRODUCTS: Readonly<Record<ProductId, Product>> = {
     aNoun: "a phone number",
     // The API strips spaces, dashes, dots and parentheses and wants 7 to 15 digits.
     maxItemLength: 64,
+    bulkMax: 100,
     batchUpload: true,
     docsUrl: "https://docs.abstractapi.com/api/phone-intelligence",
     readable: [
@@ -97,6 +101,7 @@ export const PRODUCTS: Readonly<Record<ProductId, Product>> = {
     aNoun: "an IP address",
     // The longest IPv6 text form (IPv4-mapped) is 45 characters.
     maxItemLength: 45,
+    bulkMax: 100,
     batchUpload: false,
     docsUrl: "https://docs.abstractapi.com/api/ip-intelligence",
     readable: [
