@@ -21,6 +21,19 @@ describe("abstractapi", () => {
     expect(requestsMade()).toEqual([]);
   });
 
+  it.each([
+    ["email", "Check email addresses with Email Intelligence", "the email addresses to check"],
+    ["phone", "Check phone numbers with Phone Intelligence", "the phone numbers to check"],
+    ["ip", "Check IP addresses with IP Intelligence", "the IP addresses to check"],
+  ])("names the %s items in the plural in help", async (command, description, argument) => {
+    const top = await runCli(["--help"]);
+    const own = await runCli([command, "--help"]);
+
+    expect(top.stdout.replace(/\s+/g, " ")).toContain(description);
+    expect(own.stdout.replace(/\s+/g, " ")).toContain(argument);
+    expect(`${top.stdout}${own.stdout}`).not.toContain("addresss");
+  });
+
   it("prints help for --help", async () => {
     const result = await runCli(["--help"]);
 

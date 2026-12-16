@@ -47,14 +47,19 @@ function link(text: string, url: string): string {
   return `\u001b]8;;${url}\u001b\\${text}\u001b]8;;\u001b\\`;
 }
 
+/** What the Readable view shows for a field the API answered with no value (null or ""). */
+export const NO_VALUE = "—";
+
 function show(value: unknown): string {
+  if (value === null || value === undefined || value === "") return NO_VALUE;
   if (typeof value === "string") return value;
   return JSON.stringify(value);
 }
 
 /**
  * The Readable view of one answer: the product's main fields in the API's own words, each label a
- * link to that field's docs. A field the plan left out is not shown. Never a verdict.
+ * link to that field's docs. A field the plan left out is not shown; a field the API answered with
+ * null or "" shows "—". Never a verdict.
  */
 export function readable(product: Product, data: Record<string, unknown>, links: boolean): string {
   const rows = product.readable.flatMap((field) => {

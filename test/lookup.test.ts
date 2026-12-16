@@ -49,10 +49,27 @@ describe("the Readable view, in a terminal", () => {
     expect(result.stdout).toContain("Email Intelligence: john@example.com\n");
     expect(result.stdout).toMatch(/ {2}Deliverability +deliverable\n/);
     expect(result.stdout).toMatch(/ {2}Deliverability detail +valid_email\n/);
-    expect(result.stdout).toMatch(/ {2}Suggested correction +null\n/);
+    expect(result.stdout).toMatch(/ {2}Suggested correction +—\n/);
     expect(result.stdout).toContain("Docs: https://docs.abstractapi.com/api/email-reputation");
     // A field the plan left out is not shown.
     expect(result.stdout).not.toContain("Sender");
+  });
+
+  it("shows — for a field the API answered with null or an empty string, and --json keeps them", async () => {
+    const answer = { ...ANSWERS.phone("+14155552671"), phone_carrier: { name: "", line_type: "unknown" }, phone_breaches: { total_breaches: null } };
+    serve("phone", () => HttpResponse.json(answer));
+
+    const result = await runCli(["phone", "+14155552671"], { env: { ...env, NO_COLOR: "1" }, terminal: true });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(/ {2}Carrier +—\n/);
+    expect(result.stdout).toMatch(/ {2}Line type +unknown\n/);
+    expect(result.stdout).toMatch(/ {2}Breaches +—\n/);
+    expect(result.stdout).not.toMatch(/\bnull\b/);
+
+    serve("phone", () => HttpResponse.json(answer));
+    const json = await runCli(["phone", "+14155552671", "--json"], { env, terminal: true });
+    expect(JSON.parse(json.stdout)).toEqual(answer);
   });
 
   it("makes each label a link to its field's docs", async () => {
@@ -250,6 +267,16 @@ describe("a list of more than 10 items", () => {
     const result = await runCli(["ip", ...elevenIps], { env });
 
     expect(JSON.parse(result.stderr).error.message).not.toContain("Batch upload");
+  });
+
+  it.each([
+    ["email", eleven, "This list has 11 email addresses"],
+    ["phone", Array.from({ length: 11 }, (_, i) => `+1415555${String(i).padStart(4, "0")}`), "This list has 11 phone numbers"],
+    ["ip", elevenIps, "This list has 11 IP addresses"],
+  ])("names the %s items in the plural", async (product, items, text) => {
+    const result = await runCli([product, ...items], { env });
+
+    expect(JSON.parse(result.stderr).error.message).toContain(text);
   });
 
   it("runs with --yes", async () => {
