@@ -1,5 +1,12 @@
 # @abstractapi/cli
 
+## 0.3.1
+
+### Patch Changes
+
+- 26558dc: Name items in the right plural ("email addresses", "IP addresses") in help and list messages, and show "—" instead of `null` or an empty cell in the readable view. JSON output is unchanged.
+- 56c05c2: `abstractapi login`: the page your browser shows after you sign in now looks like Abstract's consent page, with the logo and a centered card. When the sign-in fails (you deny it, the answer is not for this sign-in, or the token exchange fails), the page says why, with the same message as the terminal, instead of saying you are signed in before the CLI knows.
+
 ## 0.3.0
 
 ### Minor Changes
