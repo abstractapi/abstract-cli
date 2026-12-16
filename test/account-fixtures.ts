@@ -12,6 +12,9 @@ export type ToolAnswer =
   | { isError: true; text: string; code?: string }
   | { rpcError: { code: number; message: string } };
 
+/** A page as the browser got it: status, the headers that matter, and the HTML. */
+export type BrowserPage = { status: number; contentType: string | null; csp: string | null; html: string };
+
 export type ToolCall = { name: string; args: Record<string, unknown>; authorization: string | null };
 
 /** A fake Abstract sign-in server and MCP, with what the CLI did to them. */
@@ -22,6 +25,8 @@ export type FakeAccount = {
   /** Refresh tokens sent to `/oauth/token`, in order. */
   refreshes: string[];
   revoked: string[];
+  /** The pages the CLI's loopback server showed the browser, in order. */
+  pages: Promise<BrowserPage>[];
   /** Make every access token issued so far fail with 401, as an expired one does. */
   expireAccessTokens(): void;
   /** Revoke the grant: every refresh token stops working. */
@@ -51,6 +56,7 @@ export function serveAccount(options: Options = {}): FakeAccount {
     toolCalls: [],
     refreshes: [],
     revoked: [],
+    pages: [],
     expireAccessTokens: () => liveAccess.clear(),
     revokeGrant: () => {
       grantRevoked = true;
@@ -162,7 +168,7 @@ export function serveAccount(options: Options = {}): FakeAccount {
       return reply({ result: { content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }] } });
     }),
     // The browser's redirect to the CLI's own loopback server is real.
-    http.get(/^http:\/\/(127\.0\.0\.1|localhost):\d+\/callback/, () => passthrough()),
+    http.get(/^http:\/\/(127\.0\.0\.1|localhost):\d+\//, () => passthrough()),
   );
   return fake;
 }
@@ -172,18 +178,35 @@ let current: (FakeAccount & { issueCode(params: Record<string, string>): string 
 /**
  * A browser where the user is signed in and clicks Allow (or `deny`): it reads the authorization
  * request, asks the fake server for a code, and follows the redirect to the CLI's loopback server.
+ * Like a real browser it does not wait for the page: the page is in `pages`. `redirect` replaces
+ * parameters of the redirect, as a wrong server would.
  */
-export function browser(choice: "allow" | "deny" = "allow"): (url: string) => Promise<boolean> {
+export function browser(
+  choice: "allow" | "deny" = "allow",
+  redirect: Record<string, string> = {},
+): (url: string) => Promise<boolean> {
   return async (url) => {
     const params = Object.fromEntries(new URL(url).searchParams);
     current!.authorizations.push(params);
-    const redirect = new URL(params.redirect_uri!);
-    if (choice === "deny") redirect.searchParams.set("error", "access_denied");
-    else redirect.searchParams.set("code", current!.issueCode(params));
-    redirect.searchParams.set("state", params.state!);
-    redirect.searchParams.set("iss", ISSUER);
-    await fetch(redirect);
+    const target = new URL(params.redirect_uri!);
+    if (choice === "deny") target.searchParams.set("error", "access_denied");
+    else target.searchParams.set("code", current!.issueCode(params));
+    target.searchParams.set("state", params.state!);
+    target.searchParams.set("iss", ISSUER);
+    for (const [name, value] of Object.entries(redirect)) target.searchParams.set(name, value);
+    current!.pages.push(open(target));
     return true;
+  };
+}
+
+/** Load a page as the browser does. */
+export async function open(url: URL | string): Promise<BrowserPage> {
+  const response = await fetch(url);
+  return {
+    status: response.status,
+    contentType: response.headers.get("content-type"),
+    csp: response.headers.get("content-security-policy"),
+    html: await response.text(),
   };
 }
 
