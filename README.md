@@ -77,7 +77,7 @@ abstractapi ip 1.1.1.1 8.8.8.8
 cat emails.txt | abstractapi email --yes --output results.ndjson --summary
 ```
 
-In Key mode, the CLI sends a list to the API's bulk endpoint, `POST /v1/bulk/`, in batches of up to 100 items (25 for email addresses), one call per batch. One item, or an API that answers `404` there, gets one request per item, one at a time. Either way the CLI obeys the API's rate limit: after a `429` it waits for `Retry-After` and tries the call again, 3 tries in all. In Account mode, it sends the items in groups of 10, and on a free plan it refuses a list that has more items than the plan has requests left, before it looks anything up. A failed item gets an error line and never stops the others. Above 10 items, the CLI says how many requests the list uses and asks before it runs; `--yes` confirms without a question. For a file of email addresses or phone numbers, Batch upload in the dashboard also works.
+In Key mode, the CLI sends a list to the API's bulk endpoint, `POST /v1/bulk/`, in batches of up to 100 items (25 for email addresses), one call per batch. When your plan takes fewer items in one call, the CLI sends smaller batches. One item, or an API that answers `404` there, gets one request per item, one at a time. Either way the CLI obeys the API's rate limit: after a `429` it waits for `Retry-After` and tries the call again, 3 tries in all. Each batch carries an `Idempotency-Key`, so a batch the CLI sends again after a lost answer is not charged twice. In Account mode, it sends the items in groups of 10, and on a free plan it refuses a list that has more items than the plan has requests left, before it looks anything up. A failed item gets an error line and never stops the others. Above 10 items, the CLI says how many requests the list uses and asks before it runs; `--yes` confirms without a question. For a file of email addresses or phone numbers, Batch upload in the dashboard also works.
 
 | Option | What it does |
 |---|---|
@@ -93,7 +93,7 @@ In Key mode, the CLI sends a list to the API's bulk endpoint, `POST /v1/bulk/`, 
 When stdout is not a terminal, the CLI writes JSON:
 
 - **One item**: the API's JSON answer, exactly as the API gives it.
-- **A list** (several arguments, or stdin): one JSON line per item, in input order, printed as soon as the item is done: `{"input", "status": "ok", "data"}` or `{"input", "status": "error", "error"}`. A run that stops keeps the lines already printed.
+- **A list** (several arguments, or stdin): one JSON line per item, in input order: `{"input", "status": "ok", "data"}` or `{"input", "status": "error", "error"}`. A line is printed as soon as its item is done; in Key mode, where a list goes in bulk calls, that is when its batch is done. A run that stops keeps the lines already printed, and a batch that was sent can have used its credits before its lines are printed.
 - **`check`**: one object keyed by product (`email`, `phone`, `ip`). Each value is that API's answer, or `{"error": {...}}`.
 - **`--summary`**: one last line, `{"summary": {...}}`.
 - **`usage`**: `{"products": [{"product", "plan", "requests_included", "requests_used", "requests_left", "reset_date"}]}`. `reset_date` is `null` on a free plan.

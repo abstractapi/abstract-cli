@@ -539,4 +539,87 @@ describe("a list in bulk calls", () => {
     expect(requestsMade().filter((request) => request === `POST ${bulkUrl("ip")}`)).toHaveLength(1);
     expect(lines(result.stdout).map((line) => line.input)).toEqual(items);
   });
+
+  it("sends smaller batches when the plan takes fewer items in one call", async () => {
+    const tooLong = (max: number) => apiError(400, "validation_error", { items: [`Send at most ${max} items in one call.`] });
+    const calls = serveBulk("ip", (items) => (items.length > 60 ? tooLong(60) : answer(items.map((item) => ok("ip", item)))));
+    const items = ips(150);
+
+    const result = await runCli(["ip", ...items, "--yes"], { env });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls.map((call) => call.items.length)).toEqual([100, 60, 60, 30]);
+    expect(lines(result.stdout)).toEqual(items.map((item) => ok("ip", item)));
+  });
+
+  it("gives each item its own request when the list is refused and no size is named", async () => {
+    const seen = serve("ip");
+    // After `serve`, so this bulk endpoint answers in place of its 404.
+    const calls = serveBulk("ip", () => apiError(400, "validation_error", { items: ["Send items as a list of strings."] }));
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(seen.map((request) => request.item)).toEqual(["1.1.1.1", "8.8.8.8"]);
+  });
+
+  it("sends each batch its own Idempotency-Key, and the same one on every try of a batch", async () => {
+    const calls = serveBulk("ip", (items, call) =>
+      call === 1
+        ? HttpResponse.json({ error: { code: "too_many_requests" } }, { status: 429, headers: { "Retry-After": "0" } })
+        : answer(items.map((item) => ok("ip", item))),
+    );
+
+    await runCli(["ip", ...ips(150), "--yes"], { env });
+
+    const keys = calls.map((call) => call.headers.get("idempotency-key"));
+    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("asks once more with the same key when the answer of a call is lost", async () => {
+    const calls = serveBulk("ip", (items, call) => (call === 1 ? HttpResponse.error() : answer(items.map((item) => ok("ip", item)))));
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.headers.get("idempotency-key")).toBe(calls[0]!.headers.get("idempotency-key"));
+    expect(lines(result.stdout).map((line) => line.status)).toEqual(["ok", "ok"]);
+  });
+
+  it("gives every item a network error when the call is lost twice", async () => {
+    const calls = serveBulk("ip", () => HttpResponse.error());
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(calls).toHaveLength(2);
+    expect(lines(result.stdout).map((line) => line.error.code)).toEqual(["network_error", "network_error"]);
+  });
+
+  it("waits and asks again while the API says the first call is still running", async () => {
+    const running = () => HttpResponse.json({ error: { code: "idempotency_in_progress" } }, { status: 409, headers: { "Retry-After": "0" } });
+    const calls = serveBulk("ip", (items, call) =>
+      call === 1 ? HttpResponse.error() : call === 2 ? running() : answer(items.map((item) => ok("ip", item))),
+    );
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(3);
+    expect(new Set(calls.map((call) => call.headers.get("idempotency-key"))).size).toBe(1);
+  });
+
+  it("says one try when a long Retry-After ends the tries at once", async () => {
+    const calls = serveBulk("ip", () =>
+      HttpResponse.json({ error: { code: "too_many_requests" } }, { status: 429, headers: { "Retry-After": "61" } }),
+    );
+
+    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+
+    expect(calls).toHaveLength(1);
+    expect(lines(result.stdout)[0].error.message).toContain("after 1 try,");
+  });
 });
