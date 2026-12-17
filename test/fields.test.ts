@@ -1,6 +1,6 @@
 import { HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
-import { browser, lookupAnswer, serveAccount, usage, type FakeAccount } from "./account-fixtures.js";
+import { lookupAnswer, serveAccount, signIn, usage } from "./account-fixtures.js";
 import { KEY_ENV, serve, serveBulk } from "./fixtures.js";
 import { runCli } from "./harness.js";
 
@@ -44,12 +44,6 @@ const CASES: [string, string, string[], Record<string, unknown>][] = [
   ],
   ["only an identity field", "email_address", ["email_address"], IDENTITY],
 ];
-
-async function signIn(account: FakeAccount) {
-  const result = await runCli(["login"], { browser: browser() });
-  expect(result.exitCode, result.stderr).toBe(0);
-  return account;
-}
 
 const emailTool = () => (args: Record<string, unknown>) =>
   lookupAnswer("t", (args.items as string[]).map((item) => ({ input: item, status: "ok", data: { ...ANSWER, email_address: item } })));

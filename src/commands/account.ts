@@ -3,12 +3,12 @@ import { accountClient, type McpClient } from "../account/mcp-client.js";
 import { discover, mcpUrl, notSignedIn, revoke, signIn } from "../account/oauth.js";
 import { loadAccount, saveTokens } from "../account/session.js";
 import { credentialsPath, removeCredentials, saveProductKey } from "../credentials.js";
-import { errorBody, usageError, type CliError } from "../errors.js";
+import { CliError, errorBody, lookupError, usageError } from "../errors.js";
 import { EXIT, type ExitCode } from "../exit-codes.js";
 import { isTerminal, type Io } from "../io.js";
 import { findKey, keyCaller, userAgent } from "../lookup.js";
 import { DASHBOARD, PRODUCT_IDS, PRODUCTS, productOf, type Product } from "../products.js";
-import { keyUsage, USAGE_URL } from "../usage-client.js";
+import { keyUsage, USAGE_URL } from "../key-client.js";
 import { readSecret } from "../prompt.js";
 
 type LoginOptions = { withKey?: boolean; product?: string };
@@ -161,21 +161,33 @@ async function usage(json: boolean, io: Io): Promise<ExitCode> {
     return EXIT.ok;
   }
 
-  const url = io.env.ABSTRACT_USAGE_API_URL || USAGE_URL;
+  // A product pointed at another server (`ABSTRACT_…_API_URL`) holds that server's key: it is not
+  // sent to the production Usage API, only to the one ABSTRACT_USAGE_API_URL names.
+  const usageUrl = io.env.ABSTRACT_USAGE_API_URL;
   const [fromKeys, fromAccount] = await Promise.all([
     Promise.all(
       keyed.map(async ({ product, key }): Promise<UsageEntry> => {
-        const result = await keyUsage(product, keyCaller(key, url));
+        if (io.env[product.urlEnv] && !usageUrl)
+          return {
+            product,
+            error: new CliError(
+              "invalid_usage",
+              `${product.urlEnv} points ${product.displayName} at another server, so its API key is not sent to ${USAGE_URL}. ` +
+                "Set ABSTRACT_USAGE_API_URL to that server's Usage API.",
+              EXIT.usage,
+            ),
+          };
+        const result = await keyUsage(product, keyCaller(key, usageUrl || USAGE_URL));
         return result.status === "ok" ? { data: result.data } : { product, error: result.error };
       }),
     ),
-    client ? client.callTool("get_usage", {}).then(accountProducts) : Promise.resolve(undefined),
+    client ? signedInUsage(client) : Promise.resolve(undefined),
   ]);
   // A product with a key reads its own usage: the sign-in's entry for it is left out.
   const keyedNames = new Set(keyed.map(({ product }) => product.displayName));
   const entries: UsageEntry[] = [
     ...fromKeys,
-    ...(fromAccount ?? []).filter((entry) => !keyedNames.has(String(entry.product))).map((data) => ({ data })),
+    ...(Array.isArray(fromAccount) ? fromAccount : []).filter((entry) => !keyedNames.has(String(entry.product))).map((data) => ({ data })),
   ];
   const order = (entry: UsageEntry) => {
     const name = "data" in entry ? entry.data.product : entry.product.displayName;
@@ -183,10 +195,12 @@ async function usage(json: boolean, io: Io): Promise<ExitCode> {
     return index < 0 ? PRODUCT_IDS.length : index;
   };
   entries.sort((a, b) => order(a) - order(b));
+  // The sign-in failed: the products with a key still show, and the sign-in's error goes to stderr.
+  const accountError = fromAccount instanceof CliError ? fromAccount : undefined;
 
   const failed = entries.flatMap((entry) => ("error" in entry ? [entry] : []));
-  if (entries.length === 1 && failed.length === 1) throw failed[0]!.error;
-  if (json)
+  if (entries.length === 1 && failed.length === 1 && !accountError) throw failed[0]!.error;
+  if (json) {
     io.stdout.write(
       `${JSON.stringify({
         products: entries.map((entry) =>
@@ -194,11 +208,25 @@ async function usage(json: boolean, io: Io): Promise<ExitCode> {
         ),
       })}\n`,
     );
-  else {
+    if (accountError) io.stderr.write(`${JSON.stringify({ error: errorBody(accountError) })}\n`);
+  } else {
     writeUsage(entries.flatMap((entry) => ("data" in entry ? [entry.data] : [])), io);
     for (const { product, error } of failed) io.stderr.write(`${product.displayName}: Error: ${error.message}\n`);
+    if (accountError) io.stderr.write(`Products with no API key: Error: ${accountError.message}\n`);
   }
-  return failed.length > 0 ? EXIT.someItemsFailed : EXIT.ok;
+  return failed.length > 0 || accountError ? EXIT.someItemsFailed : EXIT.ok;
+}
+
+/** `get_usage`'s products, or its error: a failed sign-in must not hide the products read with a key. */
+async function signedInUsage(client: McpClient): Promise<Record<string, unknown>[] | CliError> {
+  try {
+    const products = accountProducts(await client.callTool("get_usage", {}));
+    if (products) return products;
+    return lookupError("upstream_error", "The Abstract API server gave a usage answer the CLI cannot read. Try again in a moment.");
+  } catch (error) {
+    if (error instanceof CliError) return error;
+    throw error;
+  }
 }
 
 /** The products of a `get_usage` answer, or undefined when the CLI cannot read it. */
@@ -211,17 +239,22 @@ function accountProducts(text: string): Record<string, unknown>[] | undefined {
   }
 }
 
-/** One line per product for a person, with the rate limit when the answer has one. */
+/**
+ * One line per product for a person: plan, requests, the billing period when the answer has it,
+ * and the rate limit. A free plan's requests do not renew.
+ */
 function writeUsage(products: Record<string, unknown>[], io: Io): void {
   for (const entry of products) {
+    const started = entry.period_start ? `, period started ${String(entry.period_start)}` : "";
     const resets = entry.reset_date ? `, resets ${String(entry.reset_date)}` : "";
+    const renews = entry.renews === false ? ", does not renew" : "";
     const rate =
       typeof entry.rate_limit === "number"
         ? `, ${entry.rate_limit} ${entry.rate_limit === 1 ? "request" : "requests"} per second`
         : "";
     io.stdout.write(
       `${String(entry.product).padEnd(19)}  ${String(entry.plan)}: ${String(entry.requests_used)} of ${String(entry.requests_included)} requests used, ` +
-        `${String(entry.requests_left)} left${resets}${rate}\n`,
+        `${String(entry.requests_left)} left${started}${resets}${renews}${rate}\n`,
     );
   }
 }

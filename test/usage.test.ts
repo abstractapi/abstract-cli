@@ -1,8 +1,8 @@
-import { HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
-import { browser, serveAccount, usage, type FakeAccount } from "./account-fixtures.js";
+import { serveAccount, signIn, usage } from "./account-fixtures.js";
 import { ALL_KEYS, apiError, KEY_ENV, serveUsage, usageAnswer, USAGE_URL } from "./fixtures.js";
-import { requestsMade, runCli } from "./harness.js";
+import { network, requestsMade, runCli } from "./harness.js";
 
 /** The product each test key is for. */
 const PRODUCT_OF_KEY: Record<string, string> = {
@@ -11,12 +11,6 @@ const PRODUCT_OF_KEY: Record<string, string> = {
   "test-ip-key": "IP Intelligence",
 };
 const answerFor = (key: string) => HttpResponse.json(usageAnswer(PRODUCT_OF_KEY[key] ?? "unknown"));
-
-async function signIn(account: FakeAccount) {
-  const result = await runCli(["login"], { browser: browser() });
-  expect(result.exitCode, result.stderr).toBe(0);
-  return account;
-}
 
 describe("abstractapi usage in Key mode", () => {
   it("reads the Usage API with the key in the Authorization header, never in the URL, and prints its answer", async () => {
@@ -36,7 +30,10 @@ describe("abstractapi usage in Key mode", () => {
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toBe(
       ["Email Intelligence", "Phone Intelligence", "IP Intelligence"]
-        .map((name) => `${name.padEnd(19)}  Starter: 250 of 10000 requests used, 9750 left, resets 2027-01-03, 50 requests per second\n`)
+        .map(
+          (name) =>
+            `${name.padEnd(19)}  Starter: 250 of 10000 requests used, 9750 left, period started 2026-12-03, resets 2027-01-03, 50 requests per second\n`,
+        )
         .join(""),
     );
   });
@@ -147,6 +144,73 @@ describe("abstractapi usage in Key mode", () => {
       usageAnswer("IP Intelligence"),
     ]);
     expect(account.toolCalls.map((call) => call.name)).toEqual(["get_usage"]);
+  });
+
+  it("says a free plan does not renew, in a terminal", async () => {
+    serveUsage(() =>
+      HttpResponse.json(usageAnswer("IP Intelligence", { plan: "Free", period_start: null, reset_date: null, renews: false, rate_limit: 1 })),
+    );
+
+    const result = await runCli(["usage"], { env: { [KEY_ENV.ip]: "test-ip-key" }, terminal: true });
+
+    expect(result.stdout).toBe("IP Intelligence      Free: 250 of 10000 requests used, 9750 left, does not renew, 1 request per second\n");
+  });
+
+  it("exits 5 with upstream_error, not an HTTP status, when the answer cannot be read", async () => {
+    serveUsage(() => new HttpResponse("<html>", { status: 200, headers: { "Content-Type": "text/html" } }));
+
+    const result = await runCli(["usage"], { env: { [KEY_ENV.ip]: "test-ip-key" } });
+
+    expect(result.exitCode).toBe(5);
+    expect(JSON.parse(result.stderr).error).toMatchObject({
+      code: "upstream_error",
+      message: "The usage check of IP Intelligence gave an answer the CLI cannot read. Try it again in a minute.",
+    });
+  });
+
+  it("never sends the key of a product pointed at another server to the production Usage API", async () => {
+    const result = await runCli(["usage"], {
+      env: { [KEY_ENV.ip]: "test-ip-key", ABSTRACT_IP_INTELLIGENCE_API_URL: "https://ip.example.test/v1/" },
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stderr).error).toMatchObject({
+      code: "invalid_usage",
+      message: expect.stringContaining("Set ABSTRACT_USAGE_API_URL"),
+    });
+    expect(requestsMade()).toEqual([]);
+  });
+
+  it("sends it to the Usage API that ABSTRACT_USAGE_API_URL names", async () => {
+    const calls: string[] = [];
+    network.use(
+      http.get("https://usage.example.test/v1/usage/", ({ request }) => {
+        calls.push(request.headers.get("authorization") ?? "");
+        return HttpResponse.json(usageAnswer("IP Intelligence"));
+      }),
+    );
+
+    const result = await runCli(["usage"], {
+      env: {
+        [KEY_ENV.ip]: "test-ip-key",
+        ABSTRACT_IP_INTELLIGENCE_API_URL: "https://ip.example.test/v1/",
+        ABSTRACT_USAGE_API_URL: "https://usage.example.test/v1/usage/",
+      },
+    });
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(calls).toEqual(["Bearer test-ip-key"]);
+  });
+
+  it("signed in, still shows the products with a key when the sign-in's usage fails, and exits 6", async () => {
+    await signIn(serveAccount({ tools: { get_usage: () => ({ isError: true, text: "The server failed.", code: "upstream_error" }) } }));
+    serveUsage(answerFor);
+
+    const result = await runCli(["usage"], { env: { [KEY_ENV.ip]: "test-ip-key" } });
+
+    expect(result.exitCode).toBe(6);
+    expect(JSON.parse(result.stdout).products).toEqual([usageAnswer("IP Intelligence")]);
+    expect(JSON.parse(result.stderr).error).toMatchObject({ code: "upstream_error" });
   });
 
   it("exits 2 with no request when no key is set and nobody is signed in", async () => {

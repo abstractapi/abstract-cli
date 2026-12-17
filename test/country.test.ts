@@ -1,15 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { browser, lookupAnswer, serveAccount, type FakeAccount } from "./account-fixtures.js";
+import { lookupAnswer, serveAccount, signIn } from "./account-fixtures.js";
 import { ANSWERS, KEY_ENV, serve, serveBulk } from "./fixtures.js";
 import { requestsMade, runCli } from "./harness.js";
 
 const env = { [KEY_ENV.phone]: "test-phone-key" };
-
-async function signIn(account: FakeAccount) {
-  const result = await runCli(["login"], { browser: browser() });
-  expect(result.exitCode, result.stderr).toBe(0);
-  return account;
-}
 
 const phoneTool = () => (args: Record<string, unknown>) =>
   lookupAnswer("t", (args.items as string[]).map((item) => ({ input: item, status: "ok", data: ANSWERS.phone(item) })));

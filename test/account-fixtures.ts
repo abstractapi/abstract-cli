@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { http, HttpResponse, passthrough } from "msw";
-import { network } from "./harness.js";
+import { expect } from "vitest";
+import { network, runCli } from "./harness.js";
 
 /** The production MCP and its authorization server, as a user's CLI finds them. */
 export const MCP_URL = "https://mcp.abstractapi.com/mcp";
@@ -195,6 +196,13 @@ export function serveAccount(options: Options = {}): FakeAccount {
     http.get(/^http:\/\/(127\.0\.0\.1|localhost):\d+\//, () => passthrough()),
   );
   return fake;
+}
+
+/** Sign in to `account` with the browser that clicks Allow, and give it back. */
+export async function signIn(account: FakeAccount): Promise<FakeAccount> {
+  const result = await runCli(["login"], { browser: browser() });
+  expect(result.exitCode, result.stderr).toBe(0);
+  return account;
 }
 
 let current: (FakeAccount & { issueCode(params: Record<string, string>): string }) | undefined;

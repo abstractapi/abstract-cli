@@ -32,15 +32,15 @@ export type KeyCaller = {
 export type LookupQuery = { fields?: readonly string[]; country?: string };
 
 /** A call that takes 20 s will not answer. */
-export const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 20_000;
 /** A bulk call answers within the API's own limit of 50 s, and reports what it did not finish. */
 const BULK_TIMEOUT_MS = 55_000;
 /** The tries one item gets when the product answers 429. */
-export const MAX_TRIES = 3;
+const MAX_TRIES = 3;
 /** The wait after a 429 that names none: a free plan allows 1 request per second. */
-export const DEFAULT_RETRY_AFTER_S = 1;
+const DEFAULT_RETRY_AFTER_S = 1;
 /** The longest `Retry-After` the CLI waits for. A longer one ends the item's tries at once. */
-export const MAX_RETRY_AFTER_S = 60;
+const MAX_RETRY_AFTER_S = 60;
 /** The wait before asking again for a bulk call the API says is still running, and how often. */
 const STILL_RUNNING_WAIT_S = 15;
 const MAX_STILL_RUNNING_WAITS = 3;
@@ -91,14 +91,20 @@ export function refusedLocally(product: Product, item: string): LookupResult | u
 async function lookupOne(product: Product, item: string, caller: KeyCaller, query: LookupQuery): Promise<LookupResult> {
   const refused = refusedLocally(product, item);
   if (refused) return refused;
+  const answer = await retryThrottled(() => call(product, item, caller, query));
+  return "gaveUp" in answer ? failed(item, tooManyRequests(product, answer.retryAfter, answer.tries)) : answer;
+}
 
-  let retryAfter: number | null = null;
+/** The tries ran out on 429s, or a 429 asked for a longer wait than the CLI waits. */
+type GaveUp = { gaveUp: true; retryAfter: number; tries: number };
+
+/** Call `attempt` again after each 429, waiting its `Retry-After`, up to `MAX_TRIES` tries in all. */
+async function retryThrottled<T extends object>(attempt: () => Promise<T | Throttled>): Promise<T | GaveUp> {
   for (let tries = 1; ; tries++) {
-    const answer = await call(product, item, caller, query);
+    const answer = await attempt();
     if (!("throttled" in answer)) return answer;
-    retryAfter = answer.retryAfter;
-    if (tries >= MAX_TRIES || retryAfter > MAX_RETRY_AFTER_S) return failed(item, tooManyRequests(product, retryAfter, tries));
-    await sleep(retryAfter * 1000);
+    if (tries >= MAX_TRIES || answer.retryAfter > MAX_RETRY_AFTER_S) return { gaveUp: true, retryAfter: answer.retryAfter, tries };
+    await sleep(answer.retryAfter * 1000);
   }
 }
 
@@ -272,7 +278,7 @@ async function call(product: Product, item: string, caller: KeyCaller, query: Lo
   return { input: item, status: "ok", data: data as Record<string, unknown> };
 }
 
-export function headers(caller: Pick<KeyCaller, "key" | "userAgent">): Record<string, string> {
+function headers(caller: KeyCaller): Record<string, string> {
   return {
     // In a header, not the query string: the key stays out of URLs and their logs.
     Authorization: `Bearer ${caller.key}`,
@@ -282,7 +288,7 @@ export function headers(caller: Pick<KeyCaller, "key" | "userAgent">): Record<st
   };
 }
 
-export function networkError(product: Product, error: unknown, timeoutMs: number): CliError {
+function networkError(product: Product, error: unknown, timeoutMs: number): CliError {
   const timedOut = error instanceof DOMException && error.name === "TimeoutError";
   return lookupError(
     "network_error",
@@ -293,7 +299,7 @@ export function networkError(product: Product, error: unknown, timeoutMs: number
 }
 
 /** The code decides, not the status: only a 429 with no other code is the rate limit. */
-export function isRateLimit(response: Response, error: ApiError | undefined): boolean {
+function isRateLimit(response: Response, error: ApiError | undefined): boolean {
   return response.status === 429 && (error?.code === undefined || error.code === "too_many_requests");
 }
 
@@ -302,7 +308,7 @@ function throttled(response: Response): Throttled {
 }
 
 /** The `Retry-After` header in seconds, when the answer has a usable one. */
-export function retryAfterOf(response: Response): number | undefined {
+function retryAfterOf(response: Response): number | undefined {
   const seconds = Number(response.headers.get("Retry-After") ?? Number.NaN);
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
 }
@@ -315,7 +321,7 @@ function failed(input: string, error: CliError): LookupResult {
  * The parts of an API error body the refusal reads: its code, which whitelist refused the key,
  * and whether a bulk call's list was refused (`details.items`), with the maximum the API names.
  */
-export type ApiError = { code?: string; whitelist?: boolean; list?: boolean; listMax?: number };
+type ApiError = { code?: string; whitelist?: boolean; list?: boolean; listMax?: number };
 
 /**
  * The code and text for a refused item: ours, by the API's error code, never the API's own body.
@@ -323,7 +329,7 @@ export type ApiError = { code?: string; whitelist?: boolean; list?: boolean; lis
  * at 100% with its hard limit, or an admin limit on the key), and `payment_required` means a free
  * plan asked for a paid feature. Same mapping as the MCP's, so both modes give the same codes.
  */
-export function refusal(product: Product, status: number, error: ApiError | undefined, caller: Pick<KeyCaller, "keySource">): CliError {
+function refusal(product: Product, status: number, error: ApiError | undefined, caller: KeyCaller): CliError {
   const name = product.displayName;
   switch (error?.code) {
     case "quota_reached":
@@ -358,7 +364,7 @@ export function refusal(product: Product, status: number, error: ApiError | unde
  * `details.origin: ["Not allowed by domain whitelisting."]` or `details.ip_address: ["Not allowed by IP whitelisting."]`.
  * The key alone is not enough: IP Intelligence refuses a bad input as `details.ip_address: ["Invalid IP Address."]`.
  */
-export async function apiError(response: Response): Promise<ApiError | undefined> {
+async function apiError(response: Response): Promise<ApiError | undefined> {
   const body = (await response.json().catch(() => undefined)) as { error?: unknown } | undefined;
   return errorOf(body?.error);
 }
@@ -376,6 +382,57 @@ function errorOf(error: unknown): ApiError | undefined {
   return { code, whitelist, list: list.length > 0, listMax: max === undefined ? undefined : Number(max) };
 }
 
-export function sleep(ms: number): Promise<void> {
+function sleep(ms: number): Promise<void> {
   return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+/** The Usage API: the plan and usage of the key's product. The call never counts as a request. */
+export const USAGE_URL = "https://api.abstractapi.com/v1/usage/";
+
+/** One product's usage: the Usage API's answer as-is, or why there is none. */
+export type UsageResult = { status: "ok"; data: Record<string, unknown> } | { status: "error"; error: CliError };
+
+/**
+ * Key mode's `usage` for one product: `GET /v1/usage/` with the product's key in the
+ * `Authorization` header, never in the URL. A 429 waits its `Retry-After`, then tries again, as a
+ * lookup does. Errors name the product, so a user with several keys knows which key failed.
+ */
+export async function keyUsage(product: Product, caller: KeyCaller): Promise<UsageResult> {
+  const answer = await retryThrottled(() => callUsage(product, caller));
+  if (!("gaveUp" in answer)) return answer;
+  return {
+    status: "error",
+    error: lookupError(
+      "too_many_requests",
+      `The usage check of your ${product.displayName} API key was refused after ${answer.tries} ${answer.tries === 1 ? "try" : "tries"}, ` +
+        "to keep its rate limit. Try it again in a moment.",
+      answer.retryAfter,
+    ),
+  };
+}
+
+async function callUsage(product: Product, caller: KeyCaller): Promise<UsageResult | Throttled> {
+  const name = product.displayName;
+  let response: Response;
+  try {
+    response = await fetch(caller.url, { headers: headers(caller), signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (error) {
+    return { status: "error", error: networkError(product, error, TIMEOUT_MS) };
+  }
+  if (response.ok) {
+    const data: unknown = await response.json().catch(() => undefined);
+    if (data && typeof data === "object" && !Array.isArray(data)) return { status: "ok", data: data as Record<string, unknown> };
+    return {
+      status: "error",
+      error: lookupError("upstream_error", `The usage check of ${name} gave an answer the CLI cannot read. Try it again in a minute.`),
+    };
+  }
+  const error = await apiError(response);
+  if (isRateLimit(response, error)) return throttled(response);
+  // The key's own refusals read as a lookup's: they name the product and where the key came from.
+  if (error?.code === "unauthorized" || error?.whitelist) return { status: "error", error: refusal(product, response.status, error, caller) };
+  return {
+    status: "error",
+    error: lookupError(`http_${response.status}`, `The usage check of ${name} did not answer (HTTP ${response.status}). Try it again in a minute.`),
+  };
 }
