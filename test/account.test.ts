@@ -288,6 +288,25 @@ describe("Account mode lookups", () => {
     });
   });
 
+  it("keeps not_sent, an item the MCP did not send, as a retryable rate-limit error", async () => {
+    await signIn(
+      serveAccount({
+        tools: {
+          get_usage: () => usage("IP Intelligence", {}),
+          lookup_ip: (args) =>
+            lookupAnswer("t", [
+              { input: (args.items as string[])[0], status: "ok", data: ANSWERS.ip("8.8.8.8") },
+              { input: (args.items as string[])[1], status: "error", error: { code: "not_sent", message: "This item was not sent." } },
+            ]),
+        },
+      }),
+    );
+
+    const result = await runCli(["ip", "8.8.8.8", "1.1.1.1"]);
+
+    expect(lines(result.stdout)[1].error).toEqual({ code: "not_sent", message: "This item was not sent.", retryable: true, retry_after: null });
+  });
+
   it("exits 3 before any lookup when a free plan has fewer requests left than the list", async () => {
     const account = await signIn(
       serveAccount({
@@ -340,6 +359,28 @@ describe("Account mode lookups", () => {
       retryable: false,
       retry_after: null,
     });
+  });
+
+  it("shows the message of a failed call that answers JSON, not the JSON", async () => {
+    await signIn(
+      serveAccount({
+        tools: {
+          lookup_email: () => ({
+            isError: true,
+            code: "no_api_key",
+            text: JSON.stringify({
+              trace_id: "t-1",
+              error: { code: "no_api_key", message: "Your Abstract API account has no Email Intelligence API key." },
+            }),
+          }),
+        },
+      }),
+    );
+
+    const result = await runCli(["email", "john@example.com"]);
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stderr).error.message).toBe("Your Abstract API account has no Email Intelligence API key.");
   });
 
   it("exits 5 with cli_outdated when the MCP no longer knows the tool", async () => {
