@@ -122,6 +122,7 @@ The CLI never asks a question when stdin is not a terminal.
 | `quota_reached`, `plan_limit_reached` | The plan has no requests left (or, on a free plan, fewer than the list) |
 | `payment_required` | The plan does not include this request |
 | `too_many_requests` | Rate limited, after 3 tries |
+| `not_sent` | Signed in: not sent, to stay within the rate limit; nothing was looked up |
 | `network_error` | The API could not be reached, or did not answer in time |
 | `upstream_error` | The Abstract API server failed, or gave an answer the CLI cannot read |
 | `cli_outdated` | The server no longer matches this version of the CLI: update it |

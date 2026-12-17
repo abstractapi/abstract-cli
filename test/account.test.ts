@@ -288,6 +288,25 @@ describe("Account mode lookups", () => {
     });
   });
 
+  it("keeps not_sent, an item the MCP did not send, as a retryable rate-limit error", async () => {
+    await signIn(
+      serveAccount({
+        tools: {
+          get_usage: () => usage("IP Intelligence", {}),
+          lookup_ip: (args) =>
+            lookupAnswer("t", [
+              { input: (args.items as string[])[0], status: "ok", data: ANSWERS.ip("8.8.8.8") },
+              { input: (args.items as string[])[1], status: "error", error: { code: "not_sent", message: "This item was not sent." } },
+            ]),
+        },
+      }),
+    );
+
+    const result = await runCli(["ip", "8.8.8.8", "1.1.1.1"]);
+
+    expect(lines(result.stdout)[1].error).toEqual({ code: "not_sent", message: "This item was not sent.", retryable: true, retry_after: null });
+  });
+
   it("exits 3 before any lookup when a free plan has fewer requests left than the list", async () => {
     const account = await signIn(
       serveAccount({

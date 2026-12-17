@@ -16,6 +16,8 @@ export type ErrorCode =
   | "plan_limit_reached"
   | "payment_required"
   | "too_many_requests"
+  // An item the MCP did not send, to stay within the rate limit: nothing was looked up.
+  | "not_sent"
   | "not_signed_in"
   // Reserved: no server reports an unverified email yet; the consent page is the gate.
   | "email_not_verified"
@@ -36,6 +38,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set([
   "plan_limit_reached",
   "payment_required",
   "too_many_requests",
+  "not_sent",
   "not_signed_in",
   "email_not_verified",
   "network_error",
@@ -102,6 +105,7 @@ function classify(code: ErrorCode): [ExitCode, boolean] {
     case "payment_required":
       return [EXIT.plan, false];
     case "too_many_requests":
+    case "not_sent":
       return [EXIT.rateLimited, true];
     case "network_error":
     case "upstream_error":
