@@ -483,14 +483,6 @@ describe("abstractapi usage and docs search", () => {
     expect(JSON.parse(json.stdout)).toEqual((answer as { result: unknown }).result);
   });
 
-  it("usage needs Account mode: with only a key, it says to sign in and exits 2", async () => {
-    const result = await runCli(["usage"], { env: { [KEY_ENV.ip]: "test-ip-key" } });
-
-    expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stderr).error.message).toContain("abstractapi login");
-    expect(requestsMade()).toEqual([]);
-  });
-
   it("docs search calls docs_search with the query and prints its text", async () => {
     const account = await signIn(
       serveAccount({ tools: { docs_search: () => ({ result: "## Email Intelligence\nis_disposable (boolean): …" }) } }),

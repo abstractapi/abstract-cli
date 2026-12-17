@@ -1,4 +1,5 @@
 import type { ErrorCode } from "./errors.js";
+import { pickFields } from "./fields.js";
 import type { Io } from "./io.js";
 import type { LookupResult } from "./lookup.js";
 import { fieldDocsUrl, type Product, type ProductId } from "./products.js";
@@ -11,31 +12,6 @@ function at(data: unknown, path: string): { found: boolean; value: unknown } {
     value = (value as Record<string, unknown>)[key];
   }
   return { found: true, value };
-}
-
-/** Parse `--fields`: a comma list of dot paths. */
-export function parseFields(text: string): string[] {
-  return text
-    .split(",")
-    .map((path) => path.trim())
-    .filter((path) => path.length > 0);
-}
-
-/** Keep only `paths` of `data`, with their nesting. A path the answer does not have is left out. */
-export function pickFields(data: Record<string, unknown>, paths: readonly string[]): Record<string, unknown> {
-  const picked: Record<string, unknown> = {};
-  for (const path of paths) {
-    const { found, value } = at(data, path);
-    if (!found) continue;
-    const keys = path.split(".");
-    let target = picked;
-    for (const key of keys.slice(0, -1)) {
-      const next = target[key];
-      target = (next && typeof next === "object" ? next : (target[key] = {})) as Record<string, unknown>;
-    }
-    target[keys.at(-1)!] = value;
-  }
-  return picked;
 }
 
 /** True when the Readable view may make each label a terminal link to its docs (OSC 8). */
@@ -74,8 +50,17 @@ export function readable(product: Product, data: Record<string, unknown>, links:
   return [...lines, `  Docs: ${product.docsUrl}`, ""].join("\n");
 }
 
+/**
+ * One answer as `--fields` asks for it. The API already cut it when it took `fields`; cutting it
+ * again with the same rules changes nothing, and drops what the CLI asked for only for its own
+ * use (the paths `--summary` counts) or what an API that ignored `fields` kept.
+ */
+export function cut(product: Product, data: Record<string, unknown>, fields: readonly string[] | undefined): Record<string, unknown> {
+  return fields ? pickFields(data, fields, product.alwaysReturned) : data;
+}
+
 /** One line of a list: the item, and its answer or its error. */
-export function resultLine(result: LookupResult, fields: readonly string[] | undefined): Record<string, unknown> {
+export function resultLine(product: Product, result: LookupResult, fields: readonly string[] | undefined): Record<string, unknown> {
   if (result.status === "error")
     return {
       input: result.input,
@@ -87,7 +72,7 @@ export function resultLine(result: LookupResult, fields: readonly string[] | und
         retry_after: result.error.retryAfter,
       },
     };
-  return { input: result.input, status: "ok", data: fields ? pickFields(result.data, fields) : result.data };
+  return { input: result.input, status: "ok", data: cut(product, result.data, fields) };
 }
 
 /** What `--summary` prints: counts by each product's classification field, and what failed. */

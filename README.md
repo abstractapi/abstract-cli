@@ -37,7 +37,7 @@ abstractapi login
 
 On a machine with no browser, open the URL the CLI prints in any browser on the same machine. The sign-in lasts up to 90 days, and ends after 30 days without use. `abstractapi logout` ends it.
 
-This is **Account mode**: lookups use the API keys of your account, and `abstractapi usage` shows each product's plan and requests left. `abstractapi docs search <words>` searches the docs.
+This is **Account mode**: lookups use the API keys of your account, and `abstractapi usage` shows each product's plan, requests left, reset date and rate limit. `abstractapi docs search <words>` searches the docs.
 
 ### Key mode
 
@@ -57,16 +57,21 @@ abstractapi login --with-key --product email
 
 A key in the environment wins over a saved key, and a product's key wins over the sign-in. `abstractapi whoami` shows whether you are signed in and which credentials each product uses, and `abstractapi logout` signs out and removes the saved keys.
 
+`abstractapi usage` works in Key mode too: for each product whose key is set, it reads the Usage API (`GET /v1/usage/`, with the key in the `Authorization` header) and shows the plan, requests used and left, reset date and rate limit in requests per second. It uses no requests. Products with no key set come from your sign-in, when you are signed in.
+
 Then check items. Each item uses one request on your plan, exactly like an API call:
 
 ```bash
 abstractapi email john@example.com
 abstractapi phone +14155552671
+abstractapi phone --country US 4155552671
 abstractapi ip 8.8.8.8
 abstractapi check --email john@example.com --phone +14155552671 --ip 8.8.8.8
 ```
 
 In a terminal, you see the main fields in the API's own words, each linked to its docs. Add `--json` for the API's JSON answer.
+
+A phone number written without its country code (a national number) needs `--country` with the ISO 3166-1 alpha-2 code of its country, such as `US` or `gb`. It applies to every number in the command. An invalid code exits `1` before any request. Signed in, `--country` needs a product key until the Abstract API server takes it.
 
 ### Lists
 
@@ -82,7 +87,8 @@ In Key mode, the CLI sends a list to the API's bulk endpoint, `POST /v1/bulk/`, 
 | Option | What it does |
 |---|---|
 | `--json` | Print the API's JSON, even in a terminal |
-| `--fields <paths>` | Keep only these fields, with their nesting: `--fields security.is_vpn,location.country` |
+| `--fields <paths>` | Only these fields of each answer, as blocks or dot paths: `--fields security.is_vpn,location`. The API answers only them, and each answer keeps its item's own field (`email_address`, `phone_number`, `ip_address`) |
+| `--country <code>` | `phone` only: the country of national numbers, ISO 3166-1 alpha-2 (`US`) |
 | `-o, --output <file>` | Write one JSON line per item to a file |
 | `--summary` | Print counts, credits used and failed items at the end |
 | `-y, --yes` | Confirm a list of more than 10 items |
@@ -96,7 +102,8 @@ When stdout is not a terminal, the CLI writes JSON:
 - **A list** (several arguments, or stdin): one JSON line per item, in input order: `{"input", "status": "ok", "data"}` or `{"input", "status": "error", "error"}`. A line is printed as soon as its item is done; in Key mode, where a list goes in bulk calls, that is when its batch is done. A run that stops keeps the lines already printed, and a batch that was sent can have used its credits before its lines are printed.
 - **`check`**: one object keyed by product (`email`, `phone`, `ip`). Each value is that API's answer, or `{"error": {...}}`.
 - **`--summary`**: one last line, `{"summary": {...}}`.
-- **`usage`**: `{"products": [{"product", "plan", "requests_included", "requests_used", "requests_left", "reset_date"}]}`. `reset_date` is `null` on a free plan.
+- **`usage`**: `{"products": [{"product", "plan", "requests_included", "requests_used", "requests_left", "reset_date", "rate_limit"}]}`. `reset_date` is `null` on a free plan; `rate_limit` is in requests per second. In Key mode each entry is the Usage API's answer for that product's key, which also has `period_start` and `renews`; a product whose key failed is `{"product", "error": {...}}`.
+- **`--fields`**: the same rules as the APIs' `fields` parameter. Names are matched in any letter case, the item's own field is always kept, nesting and key order are kept, a field asked for that has no data is `null`, and a path the answer does not have is left out, with no error.
 - **`docs search`**: `{"text": "..."}`, the matching sections with their links.
 
 In Account mode, each lookup call's trace id goes to stderr as one JSON line, `{"trace_id": "..."}`. Give it to support when a lookup goes wrong.

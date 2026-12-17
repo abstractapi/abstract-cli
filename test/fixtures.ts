@@ -48,7 +48,8 @@ export const ANSWERS: Record<ProductKey, (item: string) => Record<string, unknow
   }),
 };
 
-export type SeenRequest = { item: string | null; headers: Headers };
+/** A single call as the product got it: its item, its whole query string, and its headers. */
+export type SeenRequest = { item: string | null; query: URLSearchParams; headers: Headers };
 
 /** The product's bulk endpoint, as a user's CLI calls it. */
 export const bulkUrl = (product: ProductKey) => `${URLS[product]}bulk/`;
@@ -68,7 +69,7 @@ export function serve(
     http.post(bulkUrl(product), () => new HttpResponse(null, { status: 404 })),
     http.get(URLS[product], ({ request }) => {
       const item = new URL(request.url).searchParams.get(PARAMS[product]);
-      seen.push({ item, headers: request.headers });
+      seen.push({ item, query: new URL(request.url).searchParams, headers: request.headers });
       const attempt = (attempts.get(item ?? "") ?? 0) + 1;
       attempts.set(item ?? "", attempt);
       return respond(item ?? "", attempt);
@@ -82,7 +83,8 @@ export function apiError(status: number, code: string, details?: Record<string, 
   return HttpResponse.json({ error: { message: "upstream text the CLI never shows", code, details } }, { status });
 }
 
-export type SeenBulkCall = { items: string[]; headers: Headers };
+/** A bulk call as the product got it: its items, its whole JSON body, and its headers. */
+export type SeenBulkCall = { items: string[]; body: Record<string, unknown>; headers: Headers };
 
 /**
  * Serve a product's bulk endpoint. `respond` answers one call (default: an `ok` entry per item,
@@ -96,9 +98,47 @@ export function serveBulk(
   const seen: SeenBulkCall[] = [];
   network.use(
     http.post(bulkUrl(product), async ({ request }) => {
-      const { items } = (await request.json()) as { items: string[] };
-      seen.push({ items, headers: request.headers });
+      const body = (await request.json()) as { items: string[] };
+      const { items } = body;
+      seen.push({ items, body, headers: request.headers });
       return respond(items, seen.length);
+    }),
+  );
+  return seen;
+}
+
+/** The Usage API, as a user's CLI calls it. */
+export const USAGE_URL = "https://api.abstractapi.com/v1/usage/";
+
+/** The Usage API's answer for one product. */
+export function usageAnswer(product: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    product,
+    plan: "Starter",
+    requests_included: 10000,
+    requests_used: 250,
+    requests_left: 9750,
+    period_start: "2026-12-03",
+    reset_date: "2027-01-03",
+    renews: true,
+    rate_limit: 50,
+    ...fields,
+  };
+}
+
+export type SeenUsageCall = { url: string; authorization: string | null };
+
+/**
+ * Serve the Usage API. `respond` answers one call by the key it carries (default: the answer of
+ * the product the key's name says); the returned list fills with each call, in order.
+ */
+export function serveUsage(respond: (key: string, call: number) => Response | Promise<Response>): SeenUsageCall[] {
+  const seen: SeenUsageCall[] = [];
+  network.use(
+    http.get(USAGE_URL, ({ request }) => {
+      const authorization = request.headers.get("authorization");
+      seen.push({ url: request.url, authorization });
+      return respond((authorization ?? "").replace(/^Bearer /, ""), seen.length);
     }),
   );
   return seen;
