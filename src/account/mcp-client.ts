@@ -141,12 +141,23 @@ function fromEventStream(text: string, id: number): JsonRpcMessage | undefined {
 
 /** A failed tool call as a CliError: the MCP's code when the CLI knows it, else a server error. */
 function toolError(code: string | undefined, text: string): CliError {
-  const message = text || "The Abstract API server failed. Try again in a moment.";
+  const message = errorMessage(text) || "The Abstract API server failed. Try again in a moment.";
   if (code === "grant_revoked") return notSignedIn("Your sign-in was revoked. Run `abstractapi login` to sign in again.");
   // An account that only has keys of the earlier APIs: the MCP and Account mode cannot use them.
   if (code === "legacy_only") return lookupError("no_api_key", message);
   if (code !== undefined && isErrorCode(code)) return lookupError(code, message);
   return lookupError("upstream_error", message);
+}
+
+/** A failed call's text: `error.message` when the MCP answers `{ trace_id, error: { code, message } }`, else the text as-is. */
+function errorMessage(text: string): string {
+  try {
+    const message = (JSON.parse(text) as { error?: { message?: unknown } } | null)?.error?.message;
+    if (typeof message === "string" && message) return message;
+  } catch {
+    // Plain text.
+  }
+  return text;
 }
 
 const clients = new WeakMap<Io, Promise<McpClient | undefined>>();

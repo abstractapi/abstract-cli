@@ -342,6 +342,28 @@ describe("Account mode lookups", () => {
     });
   });
 
+  it("shows the message of a failed call that answers JSON, not the JSON", async () => {
+    await signIn(
+      serveAccount({
+        tools: {
+          lookup_email: () => ({
+            isError: true,
+            code: "no_api_key",
+            text: JSON.stringify({
+              trace_id: "t-1",
+              error: { code: "no_api_key", message: "Your Abstract API account has no Email Intelligence API key." },
+            }),
+          }),
+        },
+      }),
+    );
+
+    const result = await runCli(["email", "john@example.com"]);
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stderr).error.message).toBe("Your Abstract API account has no Email Intelligence API key.");
+  });
+
   it("exits 5 with cli_outdated when the MCP no longer knows the tool", async () => {
     await signIn(serveAccount({ tools: {} }));
 
