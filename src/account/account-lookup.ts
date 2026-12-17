@@ -14,19 +14,25 @@ type UsageProduct = { product?: unknown; requests_left?: unknown; reset_date?: u
  * Account mode's lookups: groups of 10 items to the product's MCP tool, each result in input
  * order. Each call's trace id goes to stderr, for support. An item the MCP refused keeps its code.
  */
-export async function* accountLookup(product: Product, items: readonly string[], client: McpClient, io: Io): AsyncGenerator<LookupResult> {
+export async function* accountLookup(
+  product: Product,
+  items: readonly string[],
+  client: McpClient,
+  io: Io,
+  args: Record<string, unknown> = {},
+): AsyncGenerator<LookupResult> {
   for (let start = 0; start < items.length; start += GROUP_SIZE) {
     const group = items.slice(start, start + GROUP_SIZE);
     const refused = group.map((item) => refusedLocally(product, item));
     const send = group.filter((_, i) => refused[i] === undefined);
-    const answers = send.length > 0 ? await lookupGroup(product, send, client, io) : [];
+    const answers = send.length > 0 ? await lookupGroup(product, send, client, io, args) : [];
     let next = 0;
     for (let i = 0; i < group.length; i++) yield refused[i] ?? answers[next++]!;
   }
 }
 
-async function lookupGroup(product: Product, items: string[], client: McpClient, io: Io): Promise<LookupResult[]> {
-  const text = await client.callTool(`lookup_${product.id}`, { items });
+async function lookupGroup(product: Product, items: string[], client: McpClient, io: Io, args: Record<string, unknown>): Promise<LookupResult[]> {
+  const text = await client.callTool(`lookup_${product.id}`, { items, ...args });
   const answer = parse(text) as { trace_id?: unknown; results?: unknown } | undefined;
   const results = answer?.results;
   if (!Array.isArray(results) || results.length !== items.length)

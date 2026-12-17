@@ -26,6 +26,7 @@ export class McpClient {
   private ready: Promise<void> | undefined;
   private protocolVersion: string | undefined;
   private sessionId: string | undefined;
+  private tools: Promise<Map<string, ReadonlySet<string>>> | undefined;
 
   constructor(
     private readonly session: AccountSession,
@@ -44,6 +45,38 @@ export class McpClient {
     const code = result._meta?.[ERROR_CODE_META];
     if (result.isError || code !== undefined) throw toolError(typeof code === "string" ? code : undefined, text);
     return text;
+  }
+
+  /**
+   * The input names a tool lists (`inputSchema.properties`), from one `tools/list` per run. The
+   * MCP drops an argument it does not list without an error, so the CLI sends `fields` or
+   * `country` only to a tool that lists it. Empty for a tool the MCP does not list.
+   */
+  async toolInputs(name: string): Promise<ReadonlySet<string>> {
+    this.tools ??= this.listTools();
+    return (await this.tools).get(name) ?? new Set();
+  }
+
+  private async listTools(): Promise<Map<string, ReadonlySet<string>>> {
+    this.ready ??= this.initialize();
+    await this.ready;
+    const tools = new Map<string, ReadonlySet<string>>();
+    let cursor: string | undefined;
+    // A few pages at most: the Abstract MCP lists five tools on one.
+    for (let page = 0; page < 10; page++) {
+      const result = (await this.request("tools/list", cursor === undefined ? {} : { cursor })) as {
+        tools?: { name?: unknown; inputSchema?: { properties?: unknown } }[];
+        nextCursor?: unknown;
+      };
+      for (const tool of Array.isArray(result?.tools) ? result.tools : []) {
+        const properties = tool?.inputSchema?.properties;
+        if (typeof tool?.name === "string")
+          tools.set(tool.name, new Set(properties && typeof properties === "object" ? Object.keys(properties) : []));
+      }
+      if (typeof result?.nextCursor !== "string" || result.nextCursor === "") break;
+      cursor = result.nextCursor;
+    }
+    return tools;
   }
 
   private async initialize(): Promise<void> {

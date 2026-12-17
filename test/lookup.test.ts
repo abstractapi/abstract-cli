@@ -321,29 +321,19 @@ describe("a list of more than 10 items", () => {
 });
 
 describe("--fields", () => {
-  it("keeps only the fields asked for, with their nesting, for one item", async () => {
-    serve("ip");
-
-    const result = await runCli(["ip", "8.8.8.8", "--fields", "security.is_vpn, location.country_code,missing.field"], { env });
-
-    expect(JSON.parse(result.stdout)).toEqual({ security: { is_vpn: false }, location: { country_code: "US" } });
-  });
-
-  it("works on a list, and in a terminal it prints JSON", async () => {
-    serve("ip");
-
-    const list = await runCli(["ip", "1.1.1.1", "8.8.8.8", "--fields", "ip_address"], { env });
-    const terminal = await runCli(["ip", "8.8.8.8", "--fields", "ip_address"], { env, terminal: true });
-
-    expect(lines(list.stdout).map((line) => line.data)).toEqual([{ ip_address: "1.1.1.1" }, { ip_address: "8.8.8.8" }]);
-    expect(JSON.parse(terminal.stdout)).toEqual({ ip_address: "8.8.8.8" });
-  });
-
   it("needs at least one field", async () => {
     const result = await runCli(["ip", "8.8.8.8", "--fields", " , "], { env });
 
     expect(result.exitCode).toBe(1);
     expect(requestsMade()).toEqual([]);
+  });
+
+  it("prints JSON in a terminal", async () => {
+    serve("ip");
+
+    const result = await runCli(["ip", "8.8.8.8", "--fields", "security.is_vpn"], { env, terminal: true });
+
+    expect(JSON.parse(result.stdout)).toEqual({ ip_address: "8.8.8.8", security: { is_vpn: false } });
   });
 });
 

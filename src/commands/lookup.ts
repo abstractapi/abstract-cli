@@ -4,9 +4,10 @@ import type { Command } from "commander";
 import { CliError, errorBody, usageError } from "../errors.js";
 import { EXIT, type ExitCode } from "../exit-codes.js";
 import { isTerminal, type Io } from "../io.js";
-import { openLookup, type LookupResult } from "../lookup.js";
-import { linksAllowed, parseFields, pickFields, readable, readableSummary, resultLine, SummaryCounter } from "../output.js";
-import { DASHBOARD, PRODUCT_IDS, PRODUCTS, type Product, type ProductId } from "../products.js";
+import { parseFields } from "../fields.js";
+import { openLookup, type LookupQuery, type LookupResult } from "../lookup.js";
+import { cut, linksAllowed, readable, readableSummary, resultLine, SummaryCounter } from "../output.js";
+import { countryCode, DASHBOARD, PRODUCT_IDS, PRODUCTS, type Product, type ProductId } from "../products.js";
 import { canAsk, confirm, promptsOff, readAll } from "../prompt.js";
 
 /** Above this many items, a list asks before it runs (or needs `--yes`). */
@@ -19,6 +20,7 @@ type LookupOptions = {
   summary?: boolean;
   yes?: boolean;
   input?: boolean;
+  country?: string;
 };
 
 const EXAMPLES: Record<ProductId, string[]> = {
@@ -28,18 +30,25 @@ const EXAMPLES: Record<ProductId, string[]> = {
     "abstractapi email a@example.com b@example.com --fields email_deliverability.status",
     "cat emails.txt | abstractapi email --yes --output results.ndjson --summary",
   ],
-  phone: ["abstractapi phone +14155552671", "abstractapi phone +14155552671 --fields phone_validation.is_valid"],
+  phone: [
+    "abstractapi phone +14155552671",
+    "abstractapi phone --country US 4155552671",
+    "abstractapi phone +14155552671 --fields phone_validation.is_valid",
+  ],
   ip: ["abstractapi ip 8.8.8.8", "abstractapi ip 2001:4860:4860::8888 --json", "cat ips.txt | abstractapi ip --yes"],
 };
 
 /** `email`, `phone` and `ip`: one command per product. */
 export function addLookupCommand(program: Command, product: Product, io: Io, setExit: (code: ExitCode) => void): void {
-  program
+  const command = program
     .command(product.id)
     .description(`Check ${product.nouns} with ${product.displayName}. One ${product.noun} uses one request on your plan.`)
     .argument("[items...]", `the ${product.nouns} to check; without them, one per line on stdin`)
     .option("--json", "print the API's JSON answer, even in a terminal")
-    .option("--fields <paths>", "keep only these fields, as dot paths: security.is_vpn,location.country")
+    .option("--fields <paths>", "only these fields of each answer, as blocks or dot paths: security.is_vpn,location");
+  if (product.id === "phone")
+    command.option("--country <code>", "the country of numbers written without their country code, as ISO 3166-1 alpha-2: US");
+  command
     .option("-o, --output <file>", "write one JSON line per item to this file")
     .option("--summary", "print counts, credits used and failed items at the end")
     .option("-y, --yes", `confirm a list of more than ${CONFIRM_ABOVE} items without a question`)
@@ -57,9 +66,17 @@ async function runLookup(product: Product, args: string[], options: LookupOption
   if (list.length === 0) throw usageError(`stdin has no ${product.nouns}`);
   const fields = options.fields === undefined ? undefined : parseFields(options.fields);
   if (fields?.length === 0) throw usageError("--fields needs at least one field");
+  const country = options.country === undefined ? undefined : countryCode(options.country);
+  if (options.country !== undefined && !country)
+    throw usageError(`--country takes an ISO 3166-1 alpha-2 code, such as US, and '${options.country}' is not one`);
+  const query: LookupQuery = {
+    // The summary counts fields of each answer: with --fields, the API is asked for them too.
+    ...(fields ? { fields: options.summary ? [...new Set([...fields, ...product.summaryFields])] : fields } : {}),
+    ...(country ? { country } : {}),
+  };
 
   if (list.length > CONFIRM_ABOVE && !options.yes) await confirmList(product, list.length, io, options);
-  const lookup = await openLookup(product, io);
+  const lookup = await openLookup(product, io, query);
   if (list.length > 1) await lookup.checkCredits?.(list.length);
 
   // A list from stdin is always a list, so a script that pipes one line gets the same shape.
@@ -77,7 +94,7 @@ async function runLookup(product: Product, args: string[], options: LookupOption
     last = result;
     counter.add(product, result);
     if (result.status === "error") failed += 1;
-    const line = resultLine(result, fields);
+    const line = resultLine(product, result, fields);
     if (output) {
       appendFileSync(output, `${JSON.stringify(line)}\n`);
       if (isTerminal(io.stderr)) io.stderr.write(`\r${index}/${list.length}`);
@@ -151,7 +168,7 @@ async function runCheck(options: CheckOptions, io: Io): Promise<ExitCode> {
   const results = await Promise.all(
     asked.map(async ({ product, item }): Promise<LookupResult> => {
       try {
-        const lookup = await openLookup(product, io);
+        const lookup = await openLookup(product, io, fields ? { fields } : {});
         for await (const result of lookup([item])) return result;
         throw new Error("a lookup gave no result");
       } catch (error) {
@@ -166,7 +183,7 @@ async function runCheck(options: CheckOptions, io: Io): Promise<ExitCode> {
       asked.map(({ product }, i) => {
         const result = results[i]!;
         if (result.status === "error") return [product.id, { error: errorBody(result.error) }];
-        return [product.id, fields ? pickFields(result.data, fields) : result.data];
+        return [product.id, cut(product, result.data, fields)];
       }),
     );
     io.stdout.write(`${JSON.stringify(answers, null, isTerminal(io.stdout) ? 2 : undefined)}\n`);

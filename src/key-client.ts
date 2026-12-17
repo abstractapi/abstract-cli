@@ -25,6 +25,12 @@ export type KeyCaller = {
   userAgent: string;
 };
 
+/**
+ * What every call asks the product for besides the items: the API's `fields` (normalized paths)
+ * and Phone Intelligence's `country` (ISO 3166-1 alpha-2, upper case).
+ */
+export type LookupQuery = { fields?: readonly string[]; country?: string };
+
 /** A call that takes 20 s will not answer. */
 const TIMEOUT_MS = 20_000;
 /** A bulk call answers within the API's own limit of 50 s, and reports what it did not finish. */
@@ -43,13 +49,18 @@ const MAX_STILL_RUNNING_WAITS = 3;
  * Look up `items` in bulk calls, or one at a time. A bulk call's results come when its batch is
  * done, an item's own request's as soon as it is done.
  */
-export async function* keyLookup(product: Product, items: readonly string[], caller: KeyCaller): AsyncGenerator<LookupResult> {
+export async function* keyLookup(
+  product: Product,
+  items: readonly string[],
+  caller: KeyCaller,
+  query: LookupQuery = {},
+): AsyncGenerator<LookupResult> {
   let bulk = items.length > 1;
   let size = product.bulkMax;
   for (let start = 0; start < items.length; ) {
     const batch = items.slice(start, start + size);
     if (bulk) {
-      const answer = await lookupBatch(product, batch, caller);
+      const answer = await lookupBatch(product, batch, caller, query);
       if (Array.isArray(answer)) {
         yield* answer;
         start += batch.length;
@@ -63,7 +74,7 @@ export async function* keyLookup(product: Product, items: readonly string[], cal
       // No bulk endpoint, or no size the API accepts: every item from here on gets its own request.
       bulk = false;
     }
-    for (const item of batch) yield await lookupOne(product, item, caller);
+    for (const item of batch) yield await lookupOne(product, item, caller, query);
     start += batch.length;
   }
 }
@@ -77,17 +88,23 @@ export function refusedLocally(product: Product, item: string): LookupResult | u
   );
 }
 
-async function lookupOne(product: Product, item: string, caller: KeyCaller): Promise<LookupResult> {
+async function lookupOne(product: Product, item: string, caller: KeyCaller, query: LookupQuery): Promise<LookupResult> {
   const refused = refusedLocally(product, item);
   if (refused) return refused;
+  const answer = await retryThrottled(() => call(product, item, caller, query));
+  return "gaveUp" in answer ? failed(item, tooManyRequests(product, answer.retryAfter, answer.tries)) : answer;
+}
 
-  let retryAfter: number | null = null;
+/** The tries ran out on 429s, or a 429 asked for a longer wait than the CLI waits. */
+type GaveUp = { gaveUp: true; retryAfter: number; tries: number };
+
+/** Call `attempt` again after each 429, waiting its `Retry-After`, up to `MAX_TRIES` tries in all. */
+async function retryThrottled<T extends object>(attempt: () => Promise<T | Throttled>): Promise<T | GaveUp> {
   for (let tries = 1; ; tries++) {
-    const answer = await call(product, item, caller);
+    const answer = await attempt();
     if (!("throttled" in answer)) return answer;
-    retryAfter = answer.retryAfter;
-    if (tries >= MAX_TRIES || retryAfter > MAX_RETRY_AFTER_S) return failed(item, tooManyRequests(product, retryAfter, tries));
-    await sleep(retryAfter * 1000);
+    if (tries >= MAX_TRIES || answer.retryAfter > MAX_RETRY_AFTER_S) return { gaveUp: true, retryAfter: answer.retryAfter, tries };
+    await sleep(answer.retryAfter * 1000);
   }
 }
 
@@ -105,6 +122,7 @@ async function lookupBatch(
   product: Product,
   batch: readonly string[],
   caller: KeyCaller,
+  query: LookupQuery,
 ): Promise<LookupResult[] | "no_bulk_endpoint" | ListTooLong> {
   const results = batch.map((item) => refusedLocally(product, item));
   const sent = batch.filter((_, index) => results[index] === undefined);
@@ -114,7 +132,7 @@ async function lookupBatch(
   const everyItem = (error: CliError) => sent.map((item) => failed(item, error));
   let answers: LookupResult[];
   for (let tries = 1, lost = 0, waits = 0; ; ) {
-    const answer = await callBulk(product, sent, caller, idempotencyKey);
+    const answer = await callBulk(product, sent, caller, idempotencyKey, query);
     if (answer === "no_bulk_endpoint" || "listMax" in answer) return answer;
     if (Array.isArray(answer)) {
       answers = answer;
@@ -181,14 +199,21 @@ type BulkAnswer = LookupResult[] | Throttled | Lost | StillRunning | ListTooLong
 /** The API error codes of an item that a single call answers with a non-200 status. */
 const ITEM_ERROR_STATUS: Record<string, number> = { internal_error: 500, item_timeout: 504 };
 
-async function callBulk(product: Product, items: readonly string[], caller: KeyCaller, idempotencyKey: string): Promise<BulkAnswer> {
+async function callBulk(
+  product: Product,
+  items: readonly string[],
+  caller: KeyCaller,
+  idempotencyKey: string,
+  query: LookupQuery,
+): Promise<BulkAnswer> {
   const everyItem = (error: CliError) => items.map((item) => failed(item, error));
   let response: Response;
   try {
     response = await fetch(bulkUrl(caller.url), {
       method: "POST",
       headers: { ...headers(caller), "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({ items }),
+      // `fields` as a list in a body, as the API reads it there.
+      body: JSON.stringify({ items, ...(query.fields ? { fields: query.fields } : {}), ...(query.country ? { country: query.country } : {}) }),
       signal: AbortSignal.timeout(BULK_TIMEOUT_MS),
     });
   } catch (error) {
@@ -229,9 +254,11 @@ function bulkUrl(url: string): URL {
   return new URL("bulk/", url.endsWith("/") ? url : `${url}/`);
 }
 
-async function call(product: Product, item: string, caller: KeyCaller): Promise<Answer> {
+async function call(product: Product, item: string, caller: KeyCaller, query: LookupQuery): Promise<Answer> {
   const url = new URL(caller.url);
   url.searchParams.set(product.param, item);
+  if (query.fields) url.searchParams.set("fields", query.fields.join(","));
+  if (query.country) url.searchParams.set("country", query.country);
   let response: Response;
   try {
     response = await fetch(url, { headers: headers(caller), signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -357,4 +384,55 @@ function errorOf(error: unknown): ApiError | undefined {
 
 function sleep(ms: number): Promise<void> {
   return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+/** The Usage API: the plan and usage of the key's product. The call never counts as a request. */
+export const USAGE_URL = "https://api.abstractapi.com/v1/usage/";
+
+/** One product's usage: the Usage API's answer as-is, or why there is none. */
+export type UsageResult = { status: "ok"; data: Record<string, unknown> } | { status: "error"; error: CliError };
+
+/**
+ * Key mode's `usage` for one product: `GET /v1/usage/` with the product's key in the
+ * `Authorization` header, never in the URL. A 429 waits its `Retry-After`, then tries again, as a
+ * lookup does. Errors name the product, so a user with several keys knows which key failed.
+ */
+export async function keyUsage(product: Product, caller: KeyCaller): Promise<UsageResult> {
+  const answer = await retryThrottled(() => callUsage(product, caller));
+  if (!("gaveUp" in answer)) return answer;
+  return {
+    status: "error",
+    error: lookupError(
+      "too_many_requests",
+      `The usage check of your ${product.displayName} API key was refused after ${answer.tries} ${answer.tries === 1 ? "try" : "tries"}, ` +
+        "to keep its rate limit. Try it again in a moment.",
+      answer.retryAfter,
+    ),
+  };
+}
+
+async function callUsage(product: Product, caller: KeyCaller): Promise<UsageResult | Throttled> {
+  const name = product.displayName;
+  let response: Response;
+  try {
+    response = await fetch(caller.url, { headers: headers(caller), signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (error) {
+    return { status: "error", error: networkError(product, error, TIMEOUT_MS) };
+  }
+  if (response.ok) {
+    const data: unknown = await response.json().catch(() => undefined);
+    if (data && typeof data === "object" && !Array.isArray(data)) return { status: "ok", data: data as Record<string, unknown> };
+    return {
+      status: "error",
+      error: lookupError("upstream_error", `The usage check of ${name} gave an answer the CLI cannot read. Try it again in a minute.`),
+    };
+  }
+  const error = await apiError(response);
+  if (isRateLimit(response, error)) return throttled(response);
+  // The key's own refusals read as a lookup's: they name the product and where the key came from.
+  if (error?.code === "unauthorized" || error?.whitelist) return { status: "error", error: refusal(product, response.status, error, caller) };
+  return {
+    status: "error",
+    error: lookupError(`http_${response.status}`, `The usage check of ${name} did not answer (HTTP ${response.status}). Try it again in a minute.`),
+  };
 }

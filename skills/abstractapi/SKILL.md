@@ -36,12 +36,13 @@ Pass `--json` and `--no-input` on every lookup. `--json` gives the API's JSON ev
 |---|---|
 | One email address | `abstractapi email john@example.com --json` |
 | One phone number (E.164 is safest) | `abstractapi phone +14155552671 --json` |
+| A national number (no country code) | `abstractapi phone --country US 4155552671 --json` |
 | One IP address (IPv4 or IPv6) | `abstractapi ip 8.8.8.8 --json` |
 | Screen a sign-up: several products at once | `abstractapi check --email john@example.com --phone +14155552671 --ip 203.0.113.7 --json` |
 | Several items | `abstractapi email a@example.com b@example.com --json` |
 | A list from a file, one item per line | `abstractapi email --yes --no-input --output results.ndjson --summary < emails.txt` |
 | Only some fields | `abstractapi ip 8.8.8.8 --fields security.is_vpn,location.country_code` |
-| Plan and requests left (Account mode) | `abstractapi usage --json` |
+| Plan, requests left and rate limit | `abstractapi usage --json` |
 | Search the docs (Account mode) | `abstractapi docs search phone line type --json` |
 
 `check` takes any of `--email`, `--phone` and `--ip`, one item each, and spends one credit per item given. `email`, `phone` and `ip` take items as arguments, or one per line on stdin when there are no arguments.
@@ -63,10 +64,11 @@ stdout has only results; errors and progress go to stderr. The JSON shapes:
 - **A list** (several arguments, or anything on stdin, even one line): one JSON line per item, in input order: `{"input":"…","status":"ok","data":{…}}` or `{"input":"…","status":"error","error":{…}}`. `data` is the API's answer, unchanged. Lines are printed when their batch is done (up to 100 items in Key mode, 25 for email addresses), not one by one. If the run stops, the lines already printed stay valid, and their credits are spent; a batch that was sent and not yet printed can have used its credits too.
 - **`check`**: one object keyed by product: `{"email":{…},"phone":{…},"ip":{…}}`. Each value is that API's answer, or `{"error":{…}}`.
 - **An error**: `{"code":"…","message":"…","retryable":false,"retry_after":null}`. A single item's or a command's error is on stderr as `{"error":{…}}`. `retry_after` is the seconds to wait, when the API named a wait.
-- **`usage`**: `{"products":[{"product":"IP Intelligence","plan":"Free","requests_included":1000,"requests_used":5,"requests_left":995,"reset_date":null}]}`. `reset_date` is `null` on a free plan. A paid plan can show `requests_left: 0` and still answer, when it allows overage.
+- **`usage`**: `{"products":[{"product":"IP Intelligence","plan":"Free","requests_included":1000,"requests_used":5,"requests_left":995,"reset_date":null,"rate_limit":1}]}`. `reset_date` is `null` on a free plan. `rate_limit` is the requests per second the plan allows: pace a long list to it. A paid plan can show `requests_left: 0` and still answer, when it allows overage. It works in both modes: a product with a key set reads its own key's usage (with `period_start` and `renews` too), and uses no requests. A product whose key failed is `{"product":"…","error":{…}}`, and the command exits 6.
 - **`docs search`**: `{"text":"…"}`, the matching doc sections with their links.
 - **Trace ids**: in Account mode, each lookup call writes `{"trace_id":"…"}` to stderr. Give it to the user when they contact support.
-- **`--fields`**: a comma list of dot paths. The CLI keeps only those fields, with their nesting, in every shape above. A path the answer does not have is left out, with no error. `--fields` always gives JSON.
+- **`--fields`**: a comma list of top-level blocks or dot paths, in any letter case. The API answers only those fields, with their nesting and key order, in every shape above. Each answer keeps its item's own field (`email_address` and `suggested_correction`, `phone_number`, `ip_address`), so you can match it to its input. A field asked for that has no data is `null`; a path the answer does not have is left out, with no error. `--fields` always gives JSON.
+- **`--country`**: on `phone` only. Phone numbers written without their country code (`4155552671`) come back invalid unless you pass the country as an ISO 3166-1 alpha-2 code (`--country US`). Use it whenever the user's numbers are national. It applies to every number in the command; an invalid code exits 1 before any request. Signed in with no Phone Intelligence key, it exits 1 until the Abstract API server takes it: ask the user for a key, or for the numbers in E.164.
 
 ## Large lists
 

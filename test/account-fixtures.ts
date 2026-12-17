@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { http, HttpResponse, passthrough } from "msw";
-import { network } from "./harness.js";
+import { expect } from "vitest";
+import { network, runCli } from "./harness.js";
 
 /** The production MCP and its authorization server, as a user's CLI finds them. */
 export const MCP_URL = "https://mcp.abstractapi.com/mcp";
@@ -19,6 +20,8 @@ export type ToolCall = { name: string; args: Record<string, unknown>; authorizat
 
 /** A fake Abstract sign-in server and MCP, with what the CLI did to them. */
 export type FakeAccount = {
+  /** How many times the CLI read `tools/list`. */
+  toolLists: number;
   /** Every authorization request the browser opened, as its query parameters. */
   authorizations: Record<string, string>[];
   toolCalls: ToolCall[];
@@ -37,6 +40,11 @@ export type FakeAccount = {
 
 type Options = {
   tools?: Record<string, (args: Record<string, unknown>) => ToolAnswer>;
+  /**
+   * The inputs `tools/list` gives each tool besides `items`, such as `["fields", "country"]` once
+   * the MCP takes them. Default: none, like the production MCP before it took them.
+   */
+  toolInputs?: Record<string, string[]>;
   /** Lifetime of an access token in seconds. Default 900. */
   expiresIn?: number;
 };
@@ -52,6 +60,7 @@ export function serveAccount(options: Options = {}): FakeAccount {
   let grantRevoked = false;
   let last: { access_token: string; refresh_token: string } | undefined;
   const fake: FakeAccount & { issueCode(params: Record<string, string>): string } = {
+    toolLists: 0,
     authorizations: [],
     toolCalls: [],
     refreshes: [],
@@ -148,6 +157,22 @@ export function serveAccount(options: Options = {}): FakeAccount {
             serverInfo: { name: "abstract", version: "1.0.0" },
           },
         });
+      if (message.method === "tools/list") {
+        fake.toolLists += 1;
+        return reply({
+          result: {
+            tools: Object.keys(options.tools ?? {}).map((name) => ({
+              name,
+              inputSchema: {
+                type: "object",
+                properties: Object.fromEntries(
+                  ["items", ...(options.toolInputs?.[name] ?? [])].map((input) => [input, { type: "string" }]),
+                ),
+              },
+            })),
+          },
+        });
+      }
       if (message.method !== "tools/call") return reply({ error: { code: -32601, message: "Method not found" } });
       const name = String(message.params?.name);
       const args = (message.params?.arguments ?? {}) as Record<string, unknown>;
@@ -171,6 +196,13 @@ export function serveAccount(options: Options = {}): FakeAccount {
     http.get(/^http:\/\/(127\.0\.0\.1|localhost):\d+\//, () => passthrough()),
   );
   return fake;
+}
+
+/** Sign in to `account` with the browser that clicks Allow, and give it back. */
+export async function signIn(account: FakeAccount): Promise<FakeAccount> {
+  const result = await runCli(["login"], { browser: browser() });
+  expect(result.exitCode, result.stderr).toBe(0);
+  return account;
 }
 
 let current: (FakeAccount & { issueCode(params: Record<string, string>): string }) | undefined;

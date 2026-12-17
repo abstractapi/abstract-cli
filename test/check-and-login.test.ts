@@ -36,9 +36,9 @@ describe("abstractapi check", () => {
     expect(answers.ip).toEqual(ANSWERS.ip("8.8.8.8"));
   });
 
-  it("keeps only --fields in each answer", async () => {
-    serve("email");
-    serve("ip");
+  it("sends --fields to each API, and keeps only those fields and each item's own in each answer", async () => {
+    const email = serve("email");
+    const ip = serve("ip");
 
     const result = await runCli(
       ["check", "--email", "john@example.com", "--ip", "8.8.8.8", "--fields", "email_deliverability.status,security.is_vpn"],
@@ -46,9 +46,11 @@ describe("abstractapi check", () => {
     );
 
     expect(JSON.parse(result.stdout)).toEqual({
-      email: { email_deliverability: { status: "deliverable" } },
-      ip: { security: { is_vpn: false } },
+      email: { email_address: "john@example.com", suggested_correction: null, email_deliverability: { status: "deliverable" } },
+      ip: { ip_address: "8.8.8.8", security: { is_vpn: false } },
     });
+    expect(email[0]!.query.get("fields")).toBe("email_deliverability.status,security.is_vpn");
+    expect(ip[0]!.query.get("fields")).toBe("email_deliverability.status,security.is_vpn");
   });
 
   it("shows each Readable view in a terminal", async () => {
