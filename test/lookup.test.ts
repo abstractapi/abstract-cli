@@ -554,52 +554,27 @@ describe("a list in bulk calls", () => {
     expect(seen.map((request) => request.item)).toEqual(["1.1.1.1", "8.8.8.8"]);
   });
 
-  it("sends each batch its own Idempotency-Key, and the same one on every try of a batch", async () => {
-    const calls = serveBulk("ip", (items, call) =>
-      call === 1
-        ? HttpResponse.json({ error: { code: "too_many_requests" } }, { status: 429, headers: { "Retry-After": "0" } })
-        : answer(items.map((item) => ok("ip", item))),
-    );
+  it("sends no Idempotency-Key", async () => {
+    const calls = serveBulk("ip");
 
-    await runCli(["ip", ...ips(150), "--yes"], { env });
+    await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
 
-    const keys = calls.map((call) => call.headers.get("idempotency-key"));
-    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
-    expect(keys[1]).toBe(keys[0]);
-    expect(keys[2]).not.toBe(keys[0]);
+    expect(calls[0]!.headers.has("idempotency-key")).toBe(false);
   });
 
-  it("asks once more with the same key when the answer of a call is lost", async () => {
+  it("does not send a batch again when its answer is lost, and goes on with the next one", async () => {
     const calls = serveBulk("ip", (items, call) => (call === 1 ? HttpResponse.error() : answer(items.map((item) => ok("ip", item)))));
+    const items = ips(150);
 
-    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
+    const result = await runCli(["ip", ...items, "--yes"], { env });
 
-    expect(result.exitCode).toBe(0);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]!.headers.get("idempotency-key")).toBe(calls[0]!.headers.get("idempotency-key"));
-    expect(lines(result.stdout).map((line) => line.status)).toEqual(["ok", "ok"]);
-  });
-
-  it("gives every item a network error when the call is lost twice", async () => {
-    const calls = serveBulk("ip", () => HttpResponse.error());
-
-    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
-
-    expect(calls).toHaveLength(2);
-    expect(lines(result.stdout).map((line) => line.error.code)).toEqual(["network_error", "network_error"]);
-  });
-
-  it("waits and asks again while the API says the first call is still running", async () => {
-    const running = () => HttpResponse.json({ error: { code: "idempotency_in_progress" } }, { status: 409, headers: { "Retry-After": "0" } });
-    const calls = serveBulk("ip", (items, call) =>
-      call === 1 ? HttpResponse.error() : call === 2 ? running() : answer(items.map((item) => ok("ip", item))),
-    );
-
-    const result = await runCli(["ip", "1.1.1.1", "8.8.8.8"], { env });
-
-    expect(result.exitCode).toBe(0);
-    expect(calls).toHaveLength(3);
-    expect(new Set(calls.map((call) => call.headers.get("idempotency-key"))).size).toBe(1);
+    expect(calls.map((call) => call.items)).toEqual([items.slice(0, 100), items.slice(100)]);
+    const printed = lines(result.stdout);
+    expect(printed.map((line) => line.input)).toEqual(items);
+    expect(printed.slice(0, 100).every((line) => line.error?.code === "network_error")).toBe(true);
+    expect(printed.slice(100).every((line) => line.status === "ok")).toBe(true);
+    expect(printed[0].error.message).toContain("can have used a credit");
+    expect(result.exitCode).not.toBe(0);
   });
 
   it("says one try when a long Retry-After ends the tries at once", async () => {

@@ -113,7 +113,7 @@ Read `code` first; `retryable` says whether the same request can pass later.
 | `payment_required` | 3 | The plan does not include this request | Stop. Tell the user |
 | `too_many_requests` | 4 | Rate limited, after up to 3 tries that obeyed `Retry-After` | Wait `retry_after` seconds (or a minute), then send only these items again |
 | `not_sent` | 4 | Signed in: the server did not send the item, to stay within the rate limit; nothing was looked up | Send only these items again in a moment |
-| `network_error` | 5 | No answer, or no answer in time (20 seconds for one item, 55 for a bulk call). A bulk call that was asked for twice can have used its credits | Retry once after a short wait; if it fails again, tell the user |
+| `network_error` | 5 | No answer, or no answer in time (20 seconds for one item, 55 for a bulk call). A bulk call is not sent again: its items can have used their credits | One item: retry once after a short wait; if it fails again, tell the user. Items of a list: ask the user before you send them again, since they can be charged twice |
 | `upstream_error` | 5 | The Abstract API server failed | Retry once after a short wait; if it fails again, tell the user with the trace id |
 | `cli_outdated` | 5 | This CLI version no longer matches the server | Ask the user to update the CLI (`npm install -g @abstractapi/cli@latest`, or `brew upgrade abstractapi`) |
 | `http_<status>` | 5 | The API answered an error the CLI does not know | `retryable: true` (a 5xx): retry once later. Else stop and report it |
