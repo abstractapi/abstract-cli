@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import { lookupError, type CliError } from "./errors.js";
 import { DASHBOARD, type Product } from "./products.js";
 
@@ -41,9 +39,6 @@ const MAX_TRIES = 3;
 const DEFAULT_RETRY_AFTER_S = 1;
 /** The longest `Retry-After` the CLI waits for. A longer one ends the item's tries at once. */
 const MAX_RETRY_AFTER_S = 60;
-/** The wait before asking again for a bulk call the API says is still running, and how often. */
-const STILL_RUNNING_WAIT_S = 15;
-const MAX_STILL_RUNNING_WAITS = 3;
 
 /**
  * Look up `items` in bulk calls, or one at a time. A bulk call's results come when its batch is
@@ -66,7 +61,7 @@ export async function* keyLookup(
         start += batch.length;
         continue;
       }
-      if (answer !== "no_bulk_endpoint" && answer.listMax !== undefined && answer.listMax > 1 && answer.listMax < size) {
+      if ("listMax" in answer && answer.listMax !== undefined && answer.listMax > 1 && answer.listMax < size) {
         // The key's plan takes fewer items in one call: this batch and the next ones get smaller.
         size = answer.listMax;
         continue;
@@ -113,51 +108,24 @@ async function retryThrottled<T extends object>(attempt: () => Promise<T | Throt
  * not sent. Not a list of results when the product has no bulk endpoint (404), or when the list
  * is longer than the key's plan takes in one call.
  *
- * Every try of the batch carries the same `Idempotency-Key`, so a try the API already charged is
- * never charged again. A 429 tries the call again, as one item's call is tried. A call whose
- * answer was lost (a timeout, a dropped connection) is asked for once more: the API then gives
- * the answer again, or says the first call is still running, and the CLI waits and asks again.
+ * Only a 429 tries the call again: it charges nothing. A call whose answer was lost (a timeout, a
+ * dropped connection) can have been charged, and sent again it is charged again, so its items fail
+ * and the user decides.
  */
 async function lookupBatch(
   product: Product,
   batch: readonly string[],
   caller: KeyCaller,
   query: LookupQuery,
-): Promise<LookupResult[] | "no_bulk_endpoint" | ListTooLong> {
+): Promise<LookupResult[] | NoBulkEndpoint | ListTooLong> {
   const results = batch.map((item) => refusedLocally(product, item));
   const sent = batch.filter((_, index) => results[index] === undefined);
   if (sent.length === 0) return results as LookupResult[];
 
-  const idempotencyKey = randomUUID();
-  const everyItem = (error: CliError) => sent.map((item) => failed(item, error));
-  let answers: LookupResult[];
-  for (let tries = 1, lost = 0, waits = 0; ; ) {
-    const answer = await callBulk(product, sent, caller, idempotencyKey, query);
-    if (answer === "no_bulk_endpoint" || "listMax" in answer) return answer;
-    if (Array.isArray(answer)) {
-      answers = answer;
-      break;
-    }
-    if ("lost" in answer) {
-      if (++lost > 1) {
-        answers = everyItem(answer.lost);
-        break;
-      }
-    } else if ("stillRunning" in answer) {
-      if (++waits > MAX_STILL_RUNNING_WAITS) {
-        answers = everyItem(stillRunning(product));
-        break;
-      }
-      await sleep(answer.stillRunning * 1000);
-    } else {
-      if (tries >= MAX_TRIES || answer.retryAfter > MAX_RETRY_AFTER_S) {
-        answers = everyItem(tooManyRequests(product, answer.retryAfter, tries));
-        break;
-      }
-      tries++;
-      await sleep(answer.retryAfter * 1000);
-    }
-  }
+  const answer = await retryThrottled(() => callBulk(product, sent, caller, query));
+  if ("noBulkEndpoint" in answer || "listMax" in answer) return answer;
+  const answers =
+    "gaveUp" in answer ? sent.map((item) => failed(item, tooManyRequests(product, answer.retryAfter, answer.tries))) : answer;
   let next = 0;
   return results.map((result) => result ?? answers[next++]!);
 }
@@ -171,13 +139,6 @@ function tooManyRequests(product: Product, retryAfter: number | null, tries: num
   );
 }
 
-function stillRunning(product: Product): CliError {
-  return lookupError(
-    "network_error",
-    `${product.displayName} did not finish this call in time, and its answer was lost. It can have used a credit. Try it again in a minute.`,
-  );
-}
-
 /** A 429, with the wait in seconds. */
 type Throttled = { throttled: true; retryAfter: number };
 
@@ -187,14 +148,11 @@ type Answer = LookupResult | Throttled;
 /** A list longer than the key's plan takes in one call, with the maximum when the API names it. */
 type ListTooLong = { listMax: number | undefined };
 
-/** A call with no answer (a timeout, a dropped connection): the API can have run and charged it. */
-type Lost = { lost: CliError };
+/** The product has no bulk endpoint (404): its items go one request each. */
+type NoBulkEndpoint = { noBulkEndpoint: true };
 
-/** The first call with this `Idempotency-Key` is still running: ask again after the wait, in seconds. */
-type StillRunning = { stillRunning: number };
-
-/** One bulk call's answer: a result per item, or why there is none yet. */
-type BulkAnswer = LookupResult[] | Throttled | Lost | StillRunning | ListTooLong | "no_bulk_endpoint";
+/** One bulk call's answer: a result per item, or why there is none. */
+type BulkAnswer = LookupResult[] | Throttled | ListTooLong | NoBulkEndpoint;
 
 /** The API error codes of an item that a single call answers with a non-200 status. */
 const ITEM_ERROR_STATUS: Record<string, number> = { internal_error: 500, item_timeout: 504 };
@@ -203,7 +161,6 @@ async function callBulk(
   product: Product,
   items: readonly string[],
   caller: KeyCaller,
-  idempotencyKey: string,
   query: LookupQuery,
 ): Promise<BulkAnswer> {
   const everyItem = (error: CliError) => items.map((item) => failed(item, error));
@@ -211,23 +168,22 @@ async function callBulk(
   try {
     response = await fetch(bulkUrl(caller.url), {
       method: "POST",
-      headers: { ...headers(caller), "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+      headers: { ...headers(caller), "Content-Type": "application/json" },
       // `fields` as a list in a body, as the API reads it there.
       body: JSON.stringify({ items, ...(query.fields ? { fields: query.fields } : {}), ...(query.country ? { country: query.country } : {}) }),
       signal: AbortSignal.timeout(BULK_TIMEOUT_MS),
     });
   } catch (error) {
-    return { lost: networkError(product, error, BULK_TIMEOUT_MS) };
+    return everyItem(lostBulkCall(product, error));
   }
 
   if (response.status === 404) {
     await response.body?.cancel();
-    return "no_bulk_endpoint";
+    return { noBulkEndpoint: true };
   }
   if (!response.ok) {
     const error = await apiError(response);
     if (isRateLimit(response, error)) return throttled(response);
-    if (error?.code === "idempotency_in_progress") return { stillRunning: retryAfterOf(response) ?? STILL_RUNNING_WAIT_S };
     // The list itself was refused, not an item: it is longer than the key's plan takes in one call.
     if (error?.code === "validation_error" && error.list) return { listMax: error.listMax };
     // A refusal of the whole call (key, whitelist, no requests left) is every item's.
@@ -295,6 +251,18 @@ function networkError(product: Product, error: unknown, timeoutMs: number): CliE
     timedOut
       ? `${product.displayName} did not answer in ${timeoutMs / 1000} seconds. Try it again in a minute.`
       : `Could not reach ${product.displayName}. Check your network connection, then try again.`,
+  );
+}
+
+/** A bulk call with no answer: the API can have run and charged it, so the text says what trying again costs. */
+function lostBulkCall(product: Product, error: unknown): CliError {
+  const timedOut = error instanceof DOMException && error.name === "TimeoutError";
+  return lookupError(
+    "network_error",
+    (timedOut
+      ? `${product.displayName} did not answer in ${BULK_TIMEOUT_MS / 1000} seconds.`
+      : `The connection to ${product.displayName} failed before it answered.`) +
+      " This item can have used a credit, and trying it again can use another one.",
   );
 }
 
